@@ -6243,6 +6243,23 @@ SCORE_CONFIANCE et STYLE_EFFICACITE sont des indices internes de cohérence sur 
         newsContext,
         multiTimeframe,
       })
+      : !deepAnalysis && !images.length && chartlessPriceActionMode
+      // Restore the pre-research rapid chartless read. The response still labels
+      // these levels indicative and keeps the current execution-readiness status.
+      ? buildDeterministicAnalysisText({
+        pair: selectedPair,
+        timeframe: selectedTimeframe,
+        style: body.style || "Price Action",
+        strategy: body.strategy || "Scalping",
+        livePrice,
+        risk: body.risk,
+        capital: body.capital,
+        technicalSnapshot,
+        priceActionAnalysis,
+        newsContext,
+        multiTimeframe,
+        allowIndicativeScalpPlan: true,
+      })
       : apiOnlySetup
       ? buildApiOnlyAnalysisText({
         pair: selectedPair,
@@ -9948,11 +9965,11 @@ function buildSmcOnlyAnswer(smc = null) {
     "STYLE_EFFICACITE:SMC=0",
   ].join("\n");
 }
-function buildDeterministicAnalysisText({ pair = "EUR/USD", timeframe = "M5", style = "Price Action", strategy = "Scalping", livePrice, risk, capital, technicalSnapshot = {}, priceActionAnalysis = null, newsContext = {}, multiTimeframe = [] }) {
+function buildDeterministicAnalysisText({ pair = "EUR/USD", timeframe = "M5", style = "Price Action", strategy = "Scalping", livePrice, risk, capital, technicalSnapshot = {}, priceActionAnalysis = null, newsContext = {}, multiTimeframe = [], allowIndicativeScalpPlan = false }) {
   const technique = style === "Mixte" ? "Price Action" : style;
   const mtf = analyzeMultiTimeframeConsensus(multiTimeframe);
   const scalpPriceAction = /^price\s*action$/i.test(String(style || "")) && isScalpingStrategy(strategy);
-  if (scalpPriceAction) {
+  if (scalpPriceAction && !allowIndicativeScalpPlan) {
     return buildPriceActionScalpNoSignalText({
       pair,
       timeframe,
