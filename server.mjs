@@ -1454,16 +1454,12 @@ async function startSchedulersAfterReady() {
     return;
   }
   schedulersStarted = true;
-  startLearningOutcomesScheduler();
+  // Keep market scans and new auto-orders on demand. Position-management and
+  // order-recovery schedulers below remain active for trades already opened.
   startBrokerReconcileScheduler();
   startSendingRecoveryScheduler();
   startScalpTimeoutScheduler();
   startTrailingStopScheduler();
-  startSignalsBroadcastScheduler();
-  startNewSignalAlertScheduler();
-  startAutoTradeScheduler();
-  startScalpTradingScheduler();
-  startHeartbeatScheduler();
   startRateLimitMapSweeper();
 }
 
@@ -1639,7 +1635,6 @@ async function computeSignalsPayload() {
       memoryCache.signals = { value: payload, expiresAt: Date.now() + signalCacheTtlMs(signals, newsRisk) };
       // Fire-and-forget: a slow/failing push send must never delay the signals
       // response itself, which is on the hot path for every visitor on the site.
-      notifyNewSignals(signals).catch((error) => logOnce("push_new_signal", `alerte nouveau signal échouée (${error.message})`));
       return payload;
     } finally {
       signalsComputeInFlight = null;
@@ -3546,9 +3541,9 @@ async function handleApi(req, res, url) {
       sendJson(res, 200, { ...memoryCache.performance.value, cached: true });
       return;
     }
-    const prices = await getPrices();
-    const histories = await getHistories(prices);
-    const learning = await updateLearningOutcomes(prices, histories);
+    // The homepage panel is descriptive, so read stored outcomes without
+    // refreshing every provider's prices/history just to paint statistics.
+    const learning = await loadLearningLog();
     const payload = await performancePayload(learning);
     memoryCache.performance = { value: payload, expiresAt: Date.now() + 5 * 60 * 1000 };
     sendJson(res, 200, payload);

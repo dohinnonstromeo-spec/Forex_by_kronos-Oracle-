@@ -19,33 +19,9 @@
       if (isAutoDetectEnabled()) detectChartContext();
     });
     renderSignals(staticSignals);
-    setupSignalsStream();
+    const signalsAge = document.querySelector(".signals-age");
+    if (signalsAge) signalsAge.textContent = "Actualisation automatique en pause · clique sur Actualiser pour charger les signaux.";
   });
-
-  // Live signals used to mean "poll every 15 minutes", which doesn't match a
-  // page badged "Live". Server-Sent Events push a fresh payload as soon as
-  // the shared cache refreshes (see /api/signals/stream + signalCacheTtlMs
-  // in server.mjs) instead of every open tab guessing on its own timer.
-  function setupSignalsStream() {
-    refreshSignals(); // fastest possible first paint, before the stream connects
-    if (typeof EventSource === "undefined") {
-      setInterval(refreshSignals, 60 * 1000);
-      return;
-    }
-    const source = new EventSource("/api/signals/stream");
-    source.onmessage = (event) => {
-      try {
-        applySignalsPayload(JSON.parse(event.data));
-      } catch {
-        // malformed frame: ignore, the next push (or EventSource's built-in
-        // auto-reconnect on a dropped connection) will self-correct
-      }
-    };
-    // No explicit onerror handling needed: EventSource retries the
-    // connection on its own with backoff. A slow safety-net poll covers the
-    // gap between "connection dropped" and "browser reconnected".
-    setInterval(() => { if (source.readyState !== EventSource.OPEN) refreshSignals(); }, 90 * 1000);
-  }
 
   function setupUpload() {
     const drop = document.querySelector(".drop-zone");

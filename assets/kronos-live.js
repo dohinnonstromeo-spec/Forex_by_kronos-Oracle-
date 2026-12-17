@@ -21,11 +21,8 @@
     // The public news feed is already rendered by home-market-effects.js. Do not
     // call the paid /api/news-summary endpoint for every visible row: it added
     // decorative Groq requests and six avoidable quota/database writes per page.
-    await Promise.all([updatePrices(), updateSignals()]);
+    await updatePrices();
     scheduleVisiblePoll(updateCountdowns, 1000);
-    scheduleVisiblePoll(updatePrices, 60000);
-    scheduleVisiblePoll(updateSignals, 15 * 60 * 1000);
-    scheduleVisiblePoll(updateSignalScores, 5 * 60 * 1000);
   }
 
   // A hidden public tab should not keep waking the server and external market
