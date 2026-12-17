@@ -64,7 +64,7 @@ const env = PA_FORWARD_STANDALONE_REQUESTED
   }
   : loadedEnv;
 const IS_PRODUCTION = String(env.NODE_ENV || "").toLowerCase() === "production";
-const PA_FORWARD_TEST_ENABLED = String(env.KRONOS_PA_FORWARD_TEST_ENABLED ?? "true").trim().toLowerCase() !== "false";
+const PA_FORWARD_TEST_ENABLED = String(env.KRONOS_PA_FORWARD_TEST_ENABLED ?? (IS_PRODUCTION ? "false" : "true")).trim().toLowerCase() !== "false";
 const PA_FORWARD_STANDALONE = String(env.KRONOS_PA_FORWARD_STANDALONE ?? "false").trim().toLowerCase() === "true";
 const PA_FORWARD_SCAN_INTERVAL_MS = boundedEnvNumber(env.KRONOS_PA_FORWARD_SCAN_INTERVAL_SECONDS, 30, 15, 300) * 1000;
 const BROKER_CREDENTIALS_ENCRYPTION_REQUIRED = env.BROKER_CREDENTIALS_ENCRYPTION_REQUIRED === "true" || IS_PRODUCTION;
