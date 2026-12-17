@@ -1,6 +1,5 @@
 (() => {
   const CLIENT_REQUEST_TIMEOUT_MS = 30_000;
-  let notificationsPanelStarted = false;
 
   function fetchWithTimeout(url, options = {}) {
     if (options.signal) return fetch(url, options);
@@ -175,8 +174,6 @@
   }
 
   if (document.querySelector(".dashboard-main")) {
-    // The in-app centre must stay usable even when dashboard data is delayed.
-    startNotificationPanel();
     // Let the rest of this deferred script initialize its state variables before
     // the dashboard starts. This keeps the early notification/status boot safe.
     setTimeout(() => loadDashboard(), 0);
@@ -506,7 +503,7 @@
   // Real floating P&L for whichever open positions are currently rendered on the
   // page, refreshed every 10s -- not a websocket/true push, but close enough that
   // the dashboard stops looking frozen between the 90s server-side outcome-
-  // scheduler ticks. Purely additive: matches cards by the broker position id (set
+  // scheduler ticks. Purely additive: matches cards by data-broker-order-id (set
   // by renderTradeOrders/loadAutoTradeHistory) and only touches the ones it finds
   // a live position for -- a card with no match (position already closed, or the
   // user has no broker connected at all) is left exactly as the order-list
@@ -538,14 +535,14 @@
     if (livePositionsRefreshInFlight) return;
     livePositionsRefreshInFlight = true;
     try {
-      const slots = document.querySelectorAll("[data-broker-position-id]:not([data-broker-position-id=''])");
+      const slots = document.querySelectorAll("[data-broker-order-id]:not([data-broker-order-id=''])");
       if (!slots.length) return;
       const data = await fetchJson("/api/trade/live-positions");
       const positions = new Map((data?.positions || []).map((p) => [`${p.brokerSlot || ""}:${p.id}`, p]));
       slots.forEach((card) => {
         const pnlEl = card.querySelector("[data-live-pnl]");
         if (!pnlEl) return;
-        const position = positions.get(`${card.dataset.brokerSlot || ""}:${card.dataset.brokerPositionId}`);
+        const position = positions.get(`${card.dataset.brokerSlot || ""}:${card.dataset.brokerOrderId}`);
         const profit = Number(position?.profit);
         if (!Number.isFinite(profit)) {
           pnlEl.hidden = true; // no longer open, or broker returned an incomplete quote
@@ -580,58 +577,47 @@
   // it can never show something push wouldn't have also said.
   let notificationsFallbackStarted = false;
   let pushTestBound = false;
-  function startNotificationPanel() {
-    if (notificationsPanelStarted) return true;
+  function startNotificationsFallback() {
+    if (notificationsFallbackStarted) return;
     const wrap = document.querySelector("[data-notif-wrap]");
-    const bell = wrap?.querySelector("[data-notif-bell]");
-    const panel = wrap?.querySelector("[data-notif-panel]");
-    if (!wrap || !bell || !panel) return false;
-
-    notificationsPanelStarted = true;
+    if (!wrap) return;
+    notificationsFallbackStarted = true;
     wrap.hidden = false;
+    const bell = wrap.querySelector("[data-notif-bell]");
+    const panel = wrap.querySelector("[data-notif-panel]");
     const close = wrap.querySelector("[data-notif-close]");
-    const closePanel = () => {
-      panel.hidden = true;
-      bell.setAttribute("aria-expanded", "false");
-    };
     const openPanel = () => {
       const opening = panel.hidden;
       panel.hidden = !panel.hidden;
       bell.setAttribute("aria-expanded", String(!panel.hidden));
-      if (opening) {
-        void markNotificationsSeen();
-        void refreshNotifications();
-      }
+      if (opening) markNotificationsSeen();
     };
     bell.setAttribute("aria-expanded", "false");
     bell.addEventListener("click", openPanel);
     close?.addEventListener("click", () => {
-      closePanel();
+      panel.hidden = true;
+      bell.setAttribute("aria-expanded", "false");
       bell.focus();
     });
     wrap.querySelector("[data-notif-go-trading]")?.addEventListener("click", () => {
-      closePanel();
+      panel.hidden = true;
+      bell.setAttribute("aria-expanded", "false");
       document.querySelector('[data-tab-btn="trading"]')?.click();
     });
     document.addEventListener("click", (event) => {
       if (!panel.hidden && !wrap.contains(event.target)) {
-        closePanel();
+        panel.hidden = true;
+        bell.setAttribute("aria-expanded", "false");
       }
     });
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && !panel.hidden) {
-        closePanel();
+        panel.hidden = true;
+        bell.setAttribute("aria-expanded", "false");
         bell.focus();
       }
     });
-    return true;
-  }
-
-  function startNotificationsFallback() {
-    if (!startNotificationPanel() || notificationsFallbackStarted) return;
-    notificationsFallbackStarted = true;
     bindPushTest();
-    void refreshNotifications();
     scheduleVisiblePoll(refreshNotifications, 60000);
   }
 
@@ -698,13 +684,6 @@
     new_signal: { on: "Désactiver les alertes nouveaux signaux", off: "Activer les alertes nouveaux signaux", active: "Alertes nouveaux signaux actives sur cet appareil." },
   };
 
-  function isAppleMobileOutsideInstalledApp() {
-    const appleMobile = /iPad|iPhone|iPod/.test(navigator.userAgent)
-      || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-    const standalone = Boolean(navigator.standalone)
-      || Boolean(window.matchMedia?.("(display-mode: standalone)").matches);
-    return appleMobile && !standalone;
-  }
   function setPushDeviceStatus(text, state = "pending") {
     const status = document.querySelector("[data-push-device-status]");
     if (status) {
@@ -757,19 +736,8 @@
       return button.dataset.pushToggle !== "new_signal" || isPremium;
     });
     const upsell = document.querySelector("[data-push-upsell]");
-    const pushTestButton = document.querySelector("[data-push-test]");
     bindPushTest();
     if (!buttons.length) return;
-    if (isAppleMobileOutsideInstalledApp()) {
-      setPushDeviceStatus("Sur iPhone ou iPad, ajoute Oracle Forex \u00e0 l'\u00e9cran d'accueil, puis ouvre l'application install\u00e9e pour activer les alertes.", "pending");
-      const quickEnable = document.querySelector("[data-push-enable]");
-      if (quickEnable) {
-        quickEnable.hidden = false;
-        quickEnable.disabled = true;
-        quickEnable.textContent = "Ajoute l'application \u00e0 l'\u00e9cran d'accueil";
-      }
-      return;
-    }
     if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
       setPushDeviceStatus("Les notifications mobiles ne sont pas prises en charge par ce navigateur.", "danger");
       return;
@@ -781,7 +749,6 @@
         return;
       }
       if (upsell && !isPremium) upsell.hidden = false;
-      if (pushTestButton) pushTestButton.hidden = false;
 
       const registration = await navigator.serviceWorker.register("/sw.js");
       const existing = await registration.pushManager.getSubscription();
@@ -802,11 +769,6 @@
       button.addEventListener("click", async () => {
         button.disabled = true;
         try {
-          // Request permission before the first asynchronous browser call. Some
-          // mobile browsers reject a permission prompt once the user gesture ends.
-          const requestedPermission = !activeTopics.has(topic) && Notification.permission === "default"
-            ? await Notification.requestPermission()
-            : Notification.permission;
           const current = await registration.pushManager.getSubscription();
           if (activeTopics.has(topic)) {
             if (current) {
@@ -829,16 +791,15 @@
             }
             activeTopics.delete(topic);
             pushDeviceReady = activeTopics.size > 0;
-            buttons
-              .filter((candidate) => candidate.dataset.pushToggle === topic)
-              .forEach((candidate) => setPushButtonState(candidate, document.querySelector(`[data-push-status="${topic}"]`), topic, false));
+            setPushButtonState(button, status, topic, false);
             setPushDeviceStatus(pushDeviceReady ? "Alertes mobiles actives sur cet appareil." : "Alertes mobiles désactivées sur cet appareil.", pushDeviceReady ? "ready" : "pending");
             renderDashboardOnboarding(dashboardRuntimeStatus);
             return;
           }
           let subscription = current;
           if (!subscription) {
-            if (requestedPermission !== "granted") {
+            const permission = await Notification.requestPermission();
+            if (permission !== "granted") {
               if (status) status.textContent = "Notifications refusées dans le navigateur.";
               setPushDeviceStatus("Notifications refusées dans les réglages du navigateur.", "danger");
               return;
@@ -856,9 +817,7 @@
           if (!response.ok) throw new Error("push_subscribe_rejected");
           activeTopics.add(topic);
           pushDeviceReady = true;
-          buttons
-            .filter((candidate) => candidate.dataset.pushToggle === topic)
-            .forEach((candidate) => setPushButtonState(candidate, document.querySelector(`[data-push-status="${topic}"]`), topic, true));
+          setPushButtonState(button, status, topic, true);
           setPushDeviceStatus("Alertes mobiles actives sur cet appareil.", "ready");
           renderDashboardOnboarding(dashboardRuntimeStatus);
         } catch (error) {
@@ -1059,7 +1018,7 @@
     // normally) but start hidden -- "voir plus" just removes the attribute, no re-render.
     const VISIBLE_COUNT = 5;
     const orderCards = orders.map((order, index) => `
-      <article class="dashboard-trade-order" data-order-id="${escapeHtml(order.id)}" data-broker-order-id="${escapeHtml(order.brokerOrderId || "")}" data-broker-position-id="${escapeHtml(order.brokerPositionId || order.brokerOrderId || "")}" data-broker-slot="${escapeHtml(order.brokerSlot || "")}" ${index >= VISIBLE_COUNT ? "hidden data-order-extra" : ""}>
+      <article class="dashboard-trade-order" data-order-id="${escapeHtml(order.id)}" data-broker-order-id="${escapeHtml(order.brokerOrderId || "")}" data-broker-slot="${escapeHtml(order.brokerSlot || "")}" ${index >= VISIBLE_COUNT ? "hidden data-order-extra" : ""}>
 
         <div>
           <strong>${escapeHtml(order.pair)} · ${escapeHtml(order.direction)}${order.brokerSlot ? ` · <span class="dashboard-slot-tag dashboard-slot-tag-${escapeHtml(order.brokerSlot)}">${order.brokerSlot === "live" ? "RÉEL" : "DÉMO"}</span>` : ""}</strong>
@@ -1071,7 +1030,6 @@
           <span>TP1 ${escapeHtml(order.tp1 ?? "—")}</span>
         </div>
         ${order.correlationWarning ? `<p class="dashboard-history-note dashboard-correlation-warning">⚠ ${escapeHtml(order.correlationWarning)}</p>` : ""}
-        ${order.partialCloseEnabled ? `<p class="dashboard-history-note">${escapeHtml(partialProtectionLabel(order))}</p>` : ""}
         ${order.status === "PENDING_CONFIRMATION" ? `
           <div class="dashboard-trade-confirm">
             <select data-order-slot>
@@ -1084,7 +1042,7 @@
           </div>
           <p class="dashboard-history-note dashboard-prepare-error" data-confirm-error hidden></p>
         ` : ""}
-        ${order.status === "SENT" && order.brokerOrderId && !order.partialCloseEnabled ? `
+        ${order.status === "SENT" && order.brokerOrderId ? `
           <div class="dashboard-trade-confirm">
             <button type="button" class="dashboard-trade-cancel" data-order-secure-half>Sécuriser à mi-TP maintenant</button>
           </div>
@@ -1444,46 +1402,8 @@
           checkbox.checked = !enabled;
         } else if (messageEl && enabled) {
           messageEl.textContent = result.securedCount > 0
-            ? `Activé : ${result.securedCount} position${result.securedCount > 1 ? "s" : ""} déjà ouverte${result.securedCount > 1 ? "s" : ""} a reçu le resserrement historique de son objectif. Les prochaines positions utiliseront la protection par étapes à TP1.`
-            : "Activé : les prochaines positions automatiques fermeront une moitié à TP1, passeront le reliquat au breakeven, puis poursuivront avec le stop suiveur.";
-          messageEl.classList.remove("dashboard-prepare-error");
-          messageEl.hidden = false;
-        }
-      } catch {
-        checkbox.checked = !enabled;
-      } finally {
-        checkbox.disabled = false;
-        await refreshAutoTradeStatus();
-      }
-    });
-
-    document.querySelector("[data-quick-partial-tp-toggle]")?.addEventListener("change", async (event) => {
-      const checkbox = event.currentTarget;
-      const enabled = checkbox.checked;
-      const messageEl = document.querySelector("[data-quick-partial-tp-message]");
-      if (messageEl) messageEl.hidden = true;
-      if (enabled && !window.confirm("Le TP rapide ferme 50 % plus t\u00f4t, puis prot\u00e8ge le reliquat au breakeven et avec le stop suiveur. Il peut r\u00e9duire le gain moyen face au trailing seul. Teste d'abord en mode d\u00e9mo. Continuer ?")) {
-        checkbox.checked = false;
-        return;
-      }
-      checkbox.disabled = true;
-      try {
-        const response = await fetchWithTimeout("/api/auto-trade/toggle-quick-partial-tp", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled }),
-        });
-        const result = await response.json();
-        if (!result.ok) {
-          checkbox.checked = !enabled;
-          if (messageEl) {
-            messageEl.textContent = result.message || "\u00c9chec (" + (result.error || "erreur inconnue") + ").";
-            messageEl.hidden = false;
-          }
-        } else if (messageEl) {
-          messageEl.textContent = enabled
-            ? "TP rapide activ\u00e9 pour les prochaines positions : 50 % au premier objectif atteignable, breakeven couvrant les co\u00fbts, puis stop suiveur sur le reliquat. Les positions d\u00e9j\u00e0 ouvertes restent inchang\u00e9es."
-            : "TP rapide d\u00e9sactiv\u00e9 : les positions d\u00e9j\u00e0 ouvertes conservent leur plan de sortie initial.";
+            ? `✓ Activé -- ${result.securedCount} position${result.securedCount > 1 ? "s" : ""} déjà ouverte${result.securedCount > 1 ? "s" : ""} sécurisée${result.securedCount > 1 ? "s" : ""} immédiatement à mi-objectif.`
+            : "✓ Activé -- s'appliquera aux prochaines positions et aux positions actuelles dès que le prix atteint la moitié de l'objectif.";
           messageEl.classList.remove("dashboard-prepare-error");
           messageEl.hidden = false;
         }
@@ -1596,7 +1516,7 @@
     outside_user_trading_hours: "Hors de tes horaires de trading personnalisés",
     outside_user_trading_days: "Aujourd'hui n'est pas un de tes jours de trading personnalisés",
     no_approved_pairs: "Aucune paire approuvée sur ce compte",
-    no_signal_meets_confidence_or_rr: "Aucun signal n'atteint le score Kronos minimal ou le R:R requis",
+    no_signal_meets_confidence_or_rr: "Aucun signal n'atteint le seuil de confiance ou de R:R requis",
     daily_loss_limit_percent_reached: "Limite de perte quotidienne (%) atteinte -- reprend demain",
     daily_loss_limit_amount_reached: "Limite de perte quotidienne ($) atteinte -- reprend demain",
     weekly_loss_limit_percent_reached: "Limite de perte hebdomadaire (%) atteinte -- reprend lundi",
@@ -1609,11 +1529,6 @@
     broker_unreachable: "Broker injoignable au dernier passage (solde non confirmé)",
     broker_trading_not_allowed: "Trading refusé par le broker",
     broker_funds_unavailable: "Solde, equity ou marge libre insuffisants ou indisponibles",
-    precision_entry_requires_capital_cap: "Mode petit capital bloqu\u00e9 : renseigne un capital allou\u00e9",
-    precision_entry_minimum_lot_risk_exceeds_budget: "Mode petit capital bloqu\u00e9 : le lot minimum d\u00e9passe ton budget",
-    precision_entry_target_cost_not_viable: "Mode petit capital bloqu\u00e9 : l'objectif ne couvre pas suffisamment le spread",
-    precision_entry_pair_already_open: "Mode petit capital : une position est d\u00e9j\u00e0 ouverte sur cette paire",
-    precision_entry_scalp_research_rejected: "Mode petit capital : scalp d\u00e9sactiv\u00e9, m\u00e9thode non valid\u00e9e pour ce profil",
     opened_trade: "Position ouverte lors de la dernière évaluation",
     no_valid_setup_this_tick: "Signal(s) repéré(s) mais aucun n'a passé les vérifications finales",
     globally_paused_by_admin: "Trading suspendu globalement par l'administrateur",
@@ -1622,15 +1537,6 @@
     no_tradable_market_signals_this_tick: "Aucun signal exploitable sur le marché à cet instant -- normal, pas une erreur",
     economic_calendar_unavailable: "Calendrier économique indisponible : aucune position automatique autorisée",
     another_execution_instance_running: "Passage ignoré : une autre exécution occupait le verrou, nouvel essai automatique",
-    scalp_timeframe_data_unavailable: "Scalp bloqu\u00e9 : historique exact indisponible sur au moins une unit\u00e9 de temps",
-    scalp_context_not_aligned: "Scalp en attente : contexte D1 et H4 non align\u00e9",
-    scalp_structure_opposes_context: "Scalp bloqu\u00e9 : structure H1/M15 contraire au contexte",
-    scalp_entry_not_aligned: "Scalp en attente : d\u00e9clenchement M1 non align\u00e9 au contexte",
-    scalp_trigger_not_confirmed: "Scalp en attente : confirmation M5/M1 incompl\u00e8te",
-    scalp_structural_stop_unavailable: "Scalp bloqu\u00e9 : stop structurel M15 indisponible",
-    scalp_target_not_viable: "Scalp en attente : objectif insuffisant face au risque structurel",
-    scalp_minimum_lot_risk_exceeds_limit: "Scalp bloqu\u00e9 : le lot minimum d\u00e9passe la limite de risque",
-    scalp_volume_risk_exceeds_limit: "Scalp bloqu\u00e9 : le volume d\u00e9passe le risque autoris\u00e9",
   };
 
   const TICK_DAY_NAMES = ["Dim", "Lun", "Mar", "Mer", "Jeu", "Ven", "Sam"]; // matches JS getUTCDay()
@@ -1644,34 +1550,17 @@
     if (!detail) return "";
     const parts = [];
     if (detail.newsCalendarFallback) parts.push("secours calendrier actif, démo uniquement");
-    if (reason === "opened_trade" || reason === "no_valid_setup_this_tick") {
-      if (Number.isFinite(Number(detail.openedThisTick))) {
-        parts.push(String(detail.openedThisTick) + " position(s) ouverte(s) sur " + String(detail.candidateCount || 0) + " signal(s) candidat(s)");
-      } else if (detail.candidateCount) {
-        parts.push(String(detail.candidateCount) + " signal(s) \u00e9valu\u00e9(s)");
-      }
-      if (detail.openCount != null && detail.maxConcurrent != null) {
-        parts.push(String(detail.openCount) + "/" + String(detail.maxConcurrent) + " position(s) ouverte(s)");
-      }
-      if (detail.openedPairs?.length) {
-        parts.push("ouvertes : " + detail.openedPairs.map((item) => String(item.direction) + " " + String(item.pair)).join(", "));
-      }
-      if (reason === "opened_trade" && detail.candidatePairs?.length) {
-        parts.push("candidats : " + detail.candidatePairs.map((item) => String(item.direction) + " " + String(item.pair)).join(", "));
-      }
-      if (detail.alreadyOpen) parts.push(String(detail.alreadyOpen) + " d\u00e9j\u00e0 ouverte(s)");
-      if (detail.correlation) parts.push(String(detail.correlation) + " bloqu\u00e9(s) par corr\u00e9lation");
-      if (detail.noSpec) parts.push(String(detail.noSpec) + " specs broker indisponibles");
-      if (detail.noVolume) parts.push(String(detail.noVolume) + " taille de position trop petite");
-      if (detail.noFunds) parts.push(String(detail.noFunds) + " \u00e9tat des fonds broker indisponible");
-      if (detail.precisionEntryOnly) parts.push("profil petit capital actif");
-      if (detail.precisionRiskIncompatible) parts.push(String(detail.precisionRiskIncompatible) + " setup(s) refus\u00e9(s) : lot minimal incompatible avec le budget");
-      if (detail.precisionCostIncompatible) parts.push(String(detail.precisionCostIncompatible) + " setup(s) refus\u00e9(s) : objectif insuffisant face au spread");
-      if (detail.precisionPyramiding) parts.push(String(detail.precisionPyramiding) + " entr\u00e9e(s) ignor\u00e9e(s) : une position existe d\u00e9j\u00e0 sur cette paire");
-      if (detail.rejected) parts.push(String(detail.rejected) + " rejet\u00e9(s) par le broker");
-      if (detail.pyramidingDisabled) parts.push(String(detail.pyramidingDisabled) + " entr\u00e9e(s) ignor\u00e9e(s) : paire d\u00e9j\u00e0 ouverte");
+    if (reason === "no_valid_setup_this_tick") {
+      if (detail.candidateCount) parts.push(`${detail.candidateCount} signal(s) évalué(s)`);
+      if (detail.alreadyOpen) parts.push(`${detail.alreadyOpen} déjà ouvert(s)`);
+      if (detail.correlation) parts.push(`${detail.correlation} bloqué(s) par corrélation`);
+      if (detail.noSpec) parts.push(`${detail.noSpec} specs broker indisponibles`);
+      if (detail.noVolume) parts.push(`${detail.noVolume} taille de position trop petite`);
+      if (detail.noFunds) parts.push(`${detail.noFunds} état des fonds broker indisponible`);
+     if (detail.rejected) parts.push(`${detail.rejected} rejeté(s) par le broker`);
+      if (detail.pyramidingDisabled) parts.push(`${detail.pyramidingDisabled} entrée(s) ignorée(s) : paire déjà ouverte`);
     } else if (reason === "no_signal_meets_confidence_or_rr") {
-      if (detail.minConfidence != null) parts.push(`score Kronos minimal ${detail.minConfidence}/100`);
+      if (detail.minConfidence != null) parts.push(`seuil de confiance ${detail.minConfidence}%`);
       if (detail.minRiskReward) parts.push(`R:R min ${detail.minRiskReward}`);
       if (detail.approvedPairs?.length) parts.push(`paires : ${detail.approvedPairs.join(", ")}`);
     } else if (reason === "max_concurrent_positions_reached") {
@@ -1691,27 +1580,8 @@
    } else if (reason === "monthly_loss_limit_amount_reached") {
      parts.push(`limite ${detail.monthlyLossLimitAmount}`);
     } else if (reason === "consecutive_auto_losses_circuit_breaker") {
-      if (detail.consecutiveLosses != null) parts.push(String(detail.consecutiveLosses) + "/" + String(detail.lossLimit) + " pertes cons\u00e9cutives");
-      if (detail.cooldownUntil) parts.push("reprise pr\u00e9vue " + formatDate(detail.cooldownUntil));
-    } else if (reason === "precision_entry_minimum_lot_risk_exceeds_budget") {
-      if (detail.pair) parts.push("paire : " + detail.pair);
-      if (Number.isFinite(Number(detail.minimumLotRisk))) parts.push("lot min : " + formatTradeRiskAmount(detail.minimumLotRisk));
-      if (Number.isFinite(Number(detail.riskBudgetAmount))) parts.push("budget : " + formatTradeRiskAmount(detail.riskBudgetAmount));
-    } else if (reason === "precision_entry_target_cost_not_viable") {
-      if (detail.pair) parts.push("paire : " + detail.pair);
-      if (Number.isFinite(Number(detail.targetAmount))) parts.push("objectif : " + formatTradeRiskAmount(detail.targetAmount));
-      if (Number.isFinite(Number(detail.roundTripCost))) parts.push("spread aller-retour estim\u00e9 : " + formatTradeRiskAmount(detail.roundTripCost));
-    } else if (reason === "precision_entry_pair_already_open") {
-      if (detail.pair) parts.push("paire : " + detail.pair);
-      if (detail.pairOpenCount != null) parts.push(String(detail.pairOpenCount) + " position ouverte");
-    } else if (reason === "precision_entry_scalp_research_rejected") {
-      if (detail.analysisStyle) parts.push("style : " + String(detail.analysisStyle).replaceAll("_", " "));
-      parts.push("validation petit compte requise avant activation");
-    } else if (String(reason || "").startsWith("scalp_")) {
-      if (detail.pair) parts.push(`paire : ${detail.pair}`);
-      if (detail.missingTimeframes?.length) parts.push(`unit\u00e9s manquantes : ${detail.missingTimeframes.join(", ")}`);
-      if (Number.isFinite(Number(detail.estimatedMaxLossAmount))) parts.push(`risque calcul\u00e9 : ${formatTradeRiskAmount(detail.estimatedMaxLossAmount)}`);
-      if (Number.isFinite(Number(detail.maximumAllowedLoss))) parts.push(`plafond : ${formatTradeRiskAmount(detail.maximumAllowedLoss)}`);
+      if (detail.consecutiveLosses != null) parts.push(`${detail.consecutiveLosses}/${detail.lossLimit} pertes consécutives`);
+      if (detail.cooldownUntil) parts.push(`reprise prévue ${formatDate(detail.cooldownUntil)}`);
     } else if (reason === "outside_admin_trading_hours" || reason === "outside_user_trading_hours") {
       if (detail.tradingHoursStart && detail.tradingHoursEnd) parts.push(`${detail.tradingHoursStart}-${detail.tradingHoursEnd} UTC`);
     } else if (reason === "outside_admin_trading_days" || reason === "outside_user_trading_days") {
@@ -1776,13 +1646,6 @@
       secureHalfSection.hidden = !anyBrokerConnected;
       const toggle = document.querySelector("[data-secure-half-priority-toggle]");
       if (toggle && document.activeElement !== toggle) toggle.checked = Boolean(status.secureHalfPriorityEnabled);
-    }
-
-    const quickPartialTpSection = document.querySelector("[data-autotrade-preferences-section-quick-partial-tp]");
-    if (quickPartialTpSection) {
-      quickPartialTpSection.hidden = !anyBrokerConnected;
-      const toggle = document.querySelector("[data-quick-partial-tp-toggle]");
-      if (toggle && document.activeElement !== toggle) toggle.checked = Boolean(status.quickPartialTpEnabled);
     }
 
     const hybridTrailingSection = document.querySelector("[data-autotrade-preferences-section-hybrid-trailing]");
@@ -1861,7 +1724,7 @@
       // des pertes et des profits"), not the R×risk% estimate alone anymore.
       ["Gains du jour", `${slotStatus.dailyPnlAmount >= 0 ? "+" : ""}${slotStatus.dailyPnlAmount.toFixed(2)} (${slotStatus.dailyPnlPercent >= 0 ? "+" : ""}${slotStatus.dailyPnlPercent}%)`],
       ["Limite de perte/jour", `${status.dailyLossLimitPercent ?? "—"}%`],
-      ["Score Kronos minimal", `${Math.max(status.minConfidenceFloor || 0, status.userMinConfidence || 0)}/100`],
+      ["Seuil de confiance", `${Math.max(status.minConfidenceFloor || 0, status.userMinConfidence || 0)}%`],
       ["Dernière évaluation", autoTradeTickSummary(slotStatus.lastTick)],
       ["État actuel", autoTradeLeaseSummary(slotStatus.executionLease)],
     ].map(([label, value]) => `<div><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join("");
@@ -1873,13 +1736,10 @@
   // scalpUserEnabled is the owner's own switch.
   function renderScalpSection(status) {
     const toggle = document.querySelector("[data-scalp-toggle]");
-    const precisionBlocked = Boolean(status.userPrecisionEntryOnly);
-    if (toggle && document.activeElement !== toggle) toggle.checked = Boolean(status.scalpUserEnabled) && !precisionBlocked;
-    if (toggle) toggle.disabled = !status.scalpEnabled || precisionBlocked;
+    if (toggle && document.activeElement !== toggle) toggle.checked = Boolean(status.scalpUserEnabled);
+    if (toggle) toggle.disabled = !status.scalpEnabled;
     const lockedNote = document.querySelector("[data-scalp-locked-note]");
     if (lockedNote) lockedNote.hidden = Boolean(status.scalpEnabled);
-    const precisionNote = document.querySelector("[data-scalp-precision-note]");
-    if (precisionNote) precisionNote.hidden = !precisionBlocked;
     const metrics = document.querySelector("[data-scalp-metrics]");
     if (!metrics) return;
     if (!status.scalpEnabled) {
@@ -1929,8 +1789,6 @@
     // balance (see sizingBalance in processAutoTradeForUser).
     const capitalCap = section.querySelector('[data-pref="userCapitalCap"]');
     if (capitalCap && document.activeElement !== capitalCap) capitalCap.value = status.userCapitalCap ?? "";
-    const precisionEntryOnly = section.querySelector('[data-pref-toggle="userPrecisionEntryOnly"]');
-    if (precisionEntryOnly && document.activeElement !== precisionEntryOnly) precisionEntryOnly.checked = Boolean(status.userPrecisionEntryOnly);
     const hoursStart = section.querySelector('[data-pref="userTradingHoursStart"]');
     const hoursEnd = section.querySelector('[data-pref="userTradingHoursEnd"]');
     if (hoursStart && document.activeElement !== hoursStart) hoursStart.value = status.userTradingHoursStart || "";
@@ -1949,8 +1807,7 @@
         ? `capital plafonné à ${status.userCapitalCap}`
         : "fonds broker réels";
       const positions = status.userMaxConcurrentPositions ?? status.maxConcurrentPositions;
-      const precisionLabel = status.userPrecisionEntryOnly ? "profil petit capital strict" : "profil standard";
-      summary.textContent = riskLabel + " \u00b7 " + capitalLabel + " \u00b7 " + precisionLabel + " \u00b7 " + (positions ?? "-") + " positions max";
+      summary.textContent = `${riskLabel} · ${capitalLabel} · ${positions ?? "—"} positions max`;
     }
   }
 
@@ -1962,16 +1819,7 @@
     button.addEventListener("click", async () => {
       const section = document.querySelector("[data-autotrade-preferences-section]");
       const field = (name) => section.querySelector(`[data-pref="${name}"]`)?.value || null;
-      const precisionEntryOnly = Boolean(section.querySelector('[data-pref-toggle="userPrecisionEntryOnly"]')?.checked);
       const userTradingDays = [...section.querySelectorAll("[data-pref-trading-days] input:checked")].map((input) => Number(input.value));
-      if (precisionEntryOnly && !(Number(field("userCapitalCap")) > 0)) {
-        if (message) {
-          message.textContent = "Indique d'abord un capital allou\u00e9 avant d'activer le mode petit capital.";
-          message.classList.add("dashboard-prepare-error");
-          message.hidden = false;
-        }
-        return;
-      }
       button.disabled = true;
       if (message) message.hidden = true;
       try {
@@ -1979,7 +1827,7 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            userRiskPercent: field("userRiskPercent"), userCapitalCap: field("userCapitalCap"), userPrecisionEntryOnly, userMinConfidence: field("userMinConfidence"),
+            userRiskPercent: field("userRiskPercent"), userCapitalCap: field("userCapitalCap"), userMinConfidence: field("userMinConfidence"),
             userMinRiskReward: field("userMinRiskReward"), userMaxConcurrentPositions: field("userMaxConcurrentPositions"),
             userMaxTradesPerDay: field("userMaxTradesPerDay"), userDailyLossLimitPercent: field("userDailyLossLimitPercent"),
             userDailyLossLimitAmount: field("userDailyLossLimitAmount"),
@@ -2015,40 +1863,6 @@
     return "État de protection non disponible.";
   }
 
-  function partialProtectionLabel(item) {
-    if (!item.partialCloseEnabled) return "Protection standard : TP et SL broker.";
-    const target = item.partialCloseTarget != null ? "le seuil " + item.partialCloseTarget : "TP1";
-    if (item.partialCloseStatus === "uncertain") {
-      return target + " atteint : ex\u00e9cution partielle incertaine, aucune nouvelle action envoy\u00e9e.";
-    }
-    if (item.partialCloseStatus === "skipped_min_volume") {
-      return item.breakevenApplied
-        ? target + " atteint : volume minimum broker incompatible avec une moiti\u00e9, reliquat prot\u00e9g\u00e9 au breakeven."
-        : target + " atteint : volume minimum broker incompatible avec une moiti\u00e9, breakeven en attente.";
-    }
-    if (item.partialCloseStatus === "done") {
-      return item.breakevenApplied
-        ? target + " atteint : moiti\u00e9 cl\u00f4tur\u00e9e, reliquat prot\u00e9g\u00e9 au breakeven."
-        : target + " atteint : moiti\u00e9 cl\u00f4tur\u00e9e, breakeven en attente.";
-    }
-    if (item.partialCloseError) return "Protection " + target + " en attente : " + item.partialCloseError;
-    return "Protection arm\u00e9e : moiti\u00e9 \u00e0 " + target + " puis breakeven.";
-  }
-
-  function formatTradeRiskAmount(value) {
-    const amount = Number(value);
-    if (!Number.isFinite(amount)) return "non disponible";
-    return new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 2 }).format(amount);
-  }
-
-  function scalpTimeframeSummary(item) {
-    if (!item.signalTimeframe && !item.entryTimeframe && !item.setupTimeframe) return "";
-    const signal = item.signalTimeframe || "-";
-    const entry = item.entryTimeframe || "-";
-    const setup = item.setupTimeframe || "-";
-    return `Contexte D1/H4 \u00b7 structure H1/${setup} \u00b7 signal ${signal} \u00b7 entr\u00e9e ${entry}`;
-  }
-
   async function loadAutoTradeHistory() {
     const host = document.querySelector("[data-autotrade-trades]");
     if (!host) return;
@@ -2069,7 +1883,7 @@
     }
     const HISTORY_VISIBLE = 5;
     const cards = trades.slice(0, 20).map((item) => `
-      <article class="dashboard-trade-order" data-broker-order-id="${escapeHtml(item.brokerOrderId || "")}" data-broker-position-id="${escapeHtml(item.brokerPositionId || item.brokerOrderId || "")}" data-broker-slot="${escapeHtml(item.brokerSlot || "")}">
+      <article class="dashboard-trade-order" data-broker-order-id="${escapeHtml(item.brokerOrderId || "")}" data-broker-slot="${escapeHtml(item.brokerSlot || "")}">
         <div>
           <strong>${escapeHtml(item.pair)} · ${escapeHtml(item.direction)}${item.brokerSlot ? ` · <span class="dashboard-slot-tag dashboard-slot-tag-${escapeHtml(item.brokerSlot)}">${item.brokerSlot === "live" ? "RÉEL" : "DÉMO"}</span>` : ""}</strong>
           <span class="${historyStatusClass(item)}">${formatDate(item.createdAt)} · ${historyStatusIcon(item)}${escapeHtml(historyStatusLabel(item))}${item.status === "OPEN" && item.brokerOrderId ? ` · <span class="dashboard-live-pnl" data-live-pnl hidden></span>` : ""}</span>
@@ -2079,9 +1893,7 @@
           <span>SL ${escapeHtml(item.sl)}${item.trailingStopPrice != null && item.trailingStopPrice !== item.sl ? " (suiveur)" : ""}</span>
           <span>TP1 ${escapeHtml(item.tp1 ?? "—")}</span>
         </div>
-        ${scalpTimeframeSummary(item) ? `<p class="dashboard-history-note">${escapeHtml(scalpTimeframeSummary(item))}</p>` : ""}
         <div class="dashboard-live-protection" data-live-protection hidden></div>
-        ${item.partialCloseEnabled ? `<p class="dashboard-history-note ${item.partialCloseStatus === "uncertain" ? "dashboard-prepare-error" : ""}">${escapeHtml(partialProtectionLabel(item))}</p>` : ""}
         ${item.status === "OPEN" && item.trailingProtectionState ? `<p class="dashboard-history-note ${item.trailingProtectionState === "error" ? "dashboard-prepare-error" : ""}">${escapeHtml(trailingProtectionLabel(item))}</p>` : ""}
         <details class="dashboard-trade-details">
           <summary>Voir le suivi détaillé</summary>
@@ -2095,10 +1907,6 @@
             <div><dt>Durée</dt><dd>${escapeHtml(historyDuration(item) || (item.status === "OPEN" ? "En cours" : "Non disponible"))}</dd></div>
             <div><dt>Résultat broker</dt><dd>${escapeHtml(historyResultLabel(item) || "Non disponible")}</dd></div>
           </dl>
-          ${item.signalTimeframe ? `<p class="dashboard-history-note">Unit\u00e9s de temps : ${escapeHtml(scalpTimeframeSummary(item))}</p>` : ""}
-          ${item.slDistance != null ? `<p class="dashboard-history-note">Distance SL initiale (unit\u00e9s de prix) : ${escapeHtml(item.slDistance)}</p>` : ""}
-          ${item.estimatedMaxLossAmount != null ? `<p class="dashboard-history-note">Perte maximale estim\u00e9e au SL : ${escapeHtml(formatTradeRiskAmount(item.estimatedMaxLossAmount))} (${escapeHtml(item.riskPercentAtTrade ?? "-")} % du capital de sizing ; devise du compte broker ; hors gap/slippage)</p>` : ""}
-          ${item.sizingBalanceAtTrade != null ? `<p class="dashboard-history-note">Capital de sizing : ${escapeHtml(formatTradeRiskAmount(item.sizingBalanceAtTrade))}</p>` : ""}
           ${item.status === "OPEN" && item.trailingProtectionState ? `<p class="dashboard-history-note">Protection : ${escapeHtml(trailingProtectionLabel(item))}${item.bestFavorablePrice != null ? ` · meilleur prix observé ${escapeHtml(item.bestFavorablePrice)}` : ""}${item.trailingLastSuccessAt ? ` · dernière réussite ${escapeHtml(formatDate(item.trailingLastSuccessAt))}` : ""}</p>` : ""}
           ${item.outcomeReason ? `<p class="dashboard-history-note">Motif : ${escapeHtml(item.outcomeReason)}</p>` : ""}
           ${item.marketRegime ? `<p class="dashboard-history-note">Régime détecté : ${escapeHtml(item.marketRegime)}</p>` : ""}

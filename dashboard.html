@@ -5,17 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="manifest" href="/manifest.json">
   <meta name="theme-color" content="#0a0e1a">
-  <link rel="apple-touch-icon" href="/assets/icon-192.png">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Oracle Forex">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title data-cms="dashboard.seo.title">Tableau de bord · Oracle Forex</title>
   <meta name="description" content="Dashboard membre Oracle Forex pour suivre Kronos, les signaux et l'abonnement." data-cms="dashboard.seo.description">
   <link rel="stylesheet" href="/assets/styles-nTlncI0E.css">
   <link rel="stylesheet" href="/assets/oracle-extras.css">
   <meta name="robots" content="noindex, nofollow">
 </head>
-<body class="oracle-page auth-page dashboard-page">
+<body class="oracle-page auth-page">
   <nav class="oracle-nav">
     <div class="oracle-nav-inner">
       <a href="/" class="oracle-brand">
@@ -27,10 +26,10 @@
         <a href="/tester-gratuitement" data-cta-trial data-cms="global.cta.trial">Tester gratuitement</a>
         <a href="/paiement" data-payment-form>S'abonner</a>
         <div class="auth-notif" data-notif-wrap hidden>
-          <button class="auth-notif-bell" type="button" data-notif-bell aria-label="Notifications" aria-controls="notification-center" aria-expanded="false">
+          <button class="auth-notif-bell" type="button" data-notif-bell aria-label="Notifications">
             <span data-icon="bell" aria-hidden="true"></span><span class="auth-notif-badge" data-notif-badge hidden>0</span>
           </button>
-          <div id="notification-center" class="auth-notif-panel" data-notif-panel role="dialog" aria-label="Centre de notifications" aria-modal="false" hidden>
+          <div class="auth-notif-panel" data-notif-panel role="dialog" aria-label="Centre de notifications" aria-modal="false" hidden>
             <div class="auth-notif-heading">
               <div>
                 <p class="auth-notif-eyebrow">Centre de contrôle</p>
@@ -43,8 +42,7 @@
             <p class="auth-notif-empty" data-notif-empty hidden>Aucun événement pour l'instant.</p>
             <div data-notif-list aria-live="polite"></div>
             <div class="auth-notif-actions">
-              <button class="payment-method-button" type="button" data-push-enable data-push-toggle="tp_sl" hidden>Activer les alertes sur cet appareil</button>
-              <button class="payment-method-button" type="button" data-push-test hidden>Tester sur cet appareil</button>
+              <button class="payment-method-button" type="button" data-push-test>Tester sur cet appareil</button>
               <button class="auth-notif-link" type="button" data-notif-go-trading>Voir le suivi des trades</button>
             </div>
             <p class="auth-notif-test-status" data-push-test-status role="status" aria-live="polite"></p>
@@ -323,7 +321,6 @@
             </div>
             <p class="dashboard-history-note" data-cms="dashboard.autotrade.scalp_intro">Mean-reversion à edge validé par backtest, paires et paramètres définis par l'administrateur — tu actives ou désactives librement une fois autorisé.</p>
             <p class="dashboard-history-note dashboard-live-locked" data-scalp-locked-note hidden>🔒 Pas encore autorisé par l'administrateur pour ce compte.</p>
-            <p class="dashboard-history-note dashboard-live-locked" data-scalp-precision-note hidden>Le profil petit capital strict n'utilise pas le scalp actuel : sa validation hors échantillon ne respecte pas encore les critères de drawdown et de série de pertes adaptés à un petit compte.</p>
             <div class="dashboard-autotrade-metrics" data-scalp-metrics></div>
           </div>
 
@@ -332,18 +329,8 @@
               <h3>Sécuriser à mi-TP (priorité du robot)</h3>
               <label class="dashboard-slot-switch"><input type="checkbox" data-secure-half-priority-toggle autocomplete="off"> Actif</label>
             </div>
-            <p class="dashboard-history-note">Avec cette option, les nouvelles positions automatiques armées avec TP1 et TP2 conservent TP1 comme seuil interne : à son atteinte, le robot clôture une moitié compatible avec le volume minimum du broker, puis place le reliquat au breakeven avant de poursuivre le trailing-stop. Le TP broker reste TP2 sur les stratégies à objectif fixe. Si le volume minimum empêche une moitié, aucune clôture forcée n'est envoyée. Les positions déjà ouvertes ne sont pas converties à ce nouveau scénario ; les anciennes positions à TP fixe peuvent seulement recevoir le resserrement historique de leur objectif.</p>
+            <p class="dashboard-history-note">Une fois activé : toute nouvelle position sur une paire à TP fixe (US500, BTC/USD, USD/JPY) part directement avec son objectif réduit de moitié. Pour XAU/USD, USD/CHF, EUR/USD et le scalp (pas de TP fixe), le stop se resserre automatiquement dès que le prix atteint la moitié de l'objectif de référence. Les positions déjà ouvertes à TP fixe sont sécurisées immédiatement à l'activation.</p>
             <p class="dashboard-history-note dashboard-prepare-error" data-secure-half-priority-message hidden></p>
-          </div>
-
-          <div class="dashboard-autotrade-section" data-autotrade-preferences-section-quick-partial-tp hidden>
-            <div class="dashboard-slot-head">
-              <h3>TP rapide &agrave; 50 % + protection</h3>
-              <label class="dashboard-slot-switch"><input type="checkbox" data-quick-partial-tp-toggle autocomplete="off"> Actif</label>
-            </div>
-            <p class="dashboard-history-note">Pour les nouvelles positions, le robot cl&ocirc;ture 50 % au premier objectif utilisable, le plus proche entre le TP analytique et 1,25R. Il couvre ensuite les co&ucirc;ts au breakeven, puis laisse le reste au stop suiveur. Les positions d&eacute;j&agrave; ouvertes ne changent jamais.</p>
-            <p class="dashboard-history-note">Mode de s&eacute;curit&eacute; optionnel : il cherche &agrave; s&eacute;curiser plus t&ocirc;t, mais peut diminuer le gain moyen face au trailing seul. Active-le d'abord en mode d&eacute;mo. Sur les rares paires admises au test TP fixe + SL suiveur, le mode hybride garde la priorit&eacute;.</p>
-            <p class="dashboard-history-note dashboard-prepare-error" data-quick-partial-tp-message hidden></p>
           </div>
 
           <div class="dashboard-autotrade-section" data-autotrade-preferences-section-hybrid-trailing hidden>
@@ -380,12 +367,7 @@
                   <label class="dashboard-autotrade-field">Capital alloué ($) <span class="dashboard-autotrade-hint">laisse vide pour utiliser les fonds broker disponibles (solde, equity, marge libre)</span>
                     <input type="number" min="1" step="1" data-pref="userCapitalCap" placeholder="fonds broker disponibles" autocomplete="off">
                   </label>
-                  <label class="dashboard-slot-switch dashboard-autotrade-preference-toggle">
-                    <input type="checkbox" data-pref-toggle="userPrecisionEntryOnly" autocomplete="off">
-                    <span>Mode petit capital / entr&#xE9;e de pr&#xE9;cision</span>
-                    <span class="dashboard-autotrade-hint">N&#xE9;cessite un capital allou&#xE9;. Le robot garde uniquement les setups dont le SL structurel, le lot minimal et le spread respectent ton budget. Il ne rapproche jamais le SL et ne double pas une paire d&#xE9;j&#xE0; ouverte.</span>
-                  </label>
-                  <label class="dashboard-autotrade-field">Score Kronos minimal (0–100) <span class="dashboard-autotrade-hint" data-pref-hint="minConfidenceFloor"></span>
+                  <label class="dashboard-autotrade-field">Confiance min (%) <span class="dashboard-autotrade-hint" data-pref-hint="minConfidenceFloor"></span>
                     <input type="number" min="60" max="99" step="1" data-pref="userMinConfidence" placeholder="réglage admin" autocomplete="off">
                   </label>
                   <label class="dashboard-autotrade-field">R:R minimum <span class="dashboard-autotrade-hint" data-pref-hint="minRiskReward"></span>

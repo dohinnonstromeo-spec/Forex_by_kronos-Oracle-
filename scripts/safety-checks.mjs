@@ -15,7 +15,6 @@ import {
   isExperimentalAutoAnalysisStyle,
   normalizeAutoAnalysisStyle,
 } from "../strategy-engines.mjs";
-import { computeTrailingStopPrice, SWING_TRAILING_PARAMS_BY_PAIR } from "../trading-exit-rules.mjs";
 
 // Standalone on purpose, same reason as scripts/backtest.mjs: importing server.mjs
 // starts a real HTTP server as a side effect. The functions below are copied from
@@ -383,12 +382,8 @@ check(
   computeAutoTradeVolume({ balance: 50, riskPercent: 1, entry: 1.1000, sl: 1.0930, specification: eurusdSpec }) === null,
 );
 check(
-  "small-account floor ON blocks a $7 minimum-lot loss above the new $1 ceiling (2% of $50)",
-  computeAutoTradeVolume({ balance: 50, riskPercent: 1, entry: 1.1000, sl: 1.0930, specification: eurusdSpec, allowMinVolumeFloor: true, maxRiskAmount: 1 }) === null,
-);
-check(
-  "small-account floor ON accepts a $7 minimum-lot loss only when it stays below 2% of sizing capital ($10 on $500)",
-  computeAutoTradeVolume({ balance: 500, riskPercent: 0.25, entry: 1.1000, sl: 1.0930, specification: eurusdSpec, allowMinVolumeFloor: true, maxRiskAmount: 10 }) === 0.01,
+  "small-account floor ON, min-lot's real risk ($7) fits under the ceiling ($7.50 = 15% of $50) -- floors to minVolume",
+  computeAutoTradeVolume({ balance: 50, riskPercent: 1, entry: 1.1000, sl: 1.0930, specification: eurusdSpec, allowMinVolumeFloor: true, maxRiskAmount: 7.5 }) === 0.01,
 );
 check(
   "small-account floor ON but min-lot's real risk ($7) exceeds a tighter ceiling ($5) -- still skipped, never forced past the ceiling",
@@ -397,39 +392,6 @@ check(
 check(
   "small-account floor ON but the target already sizes above min lot on its own -- returns the normally-computed volume, not forced down to minVolume",
   computeAutoTradeVolume({ balance: 43230.85, riskPercent: 0.1, entry: 4400.13601, sl: 4385.13601, specification: xauSpec, allowMinVolumeFloor: true, maxRiskAmount: 1000000 }) === 0.02,
-);
-check(
-  "precision small-capital profile rejects an XAU minimum lot when its natural SL exceeds the real budget",
-  computeAutoTradeVolume({ balance: 200, riskPercent: 0.25, entry: 4400, sl: 4390, specification: xauSpec, allowMinVolumeFloor: false }) === null,
-);
-
-function microTargetCostViableForTest(targetAmount, roundTripCost, minRatio = 3) {
-  return targetAmount > 0 && roundTripCost > 0 && targetAmount >= roundTripCost * minRatio;
-}
-check(
-  "strict micro-account target must cover at least three times its observed spread cost",
-  microTargetCostViableForTest(0.12, 0.04) && !microTargetCostViableForTest(0.119, 0.04),
-);
-
-function estimatedStopLossAmountForTest({ entry, sl, volume, specification }) {
-  const distance = Math.abs(Number(entry) - Number(sl));
-  const valuePerUnitPerLot = specification.lossTickValue / specification.tickSize;
-  return distance * valuePerUnitPerLot * volume;
-}
-check(
-  "displayed maximum loss uses the broker tick value and actual selected volume",
-  Math.abs(estimatedStopLossAmountForTest({ entry: 1.1, sl: 1.093, volume: 0.01, specification: eurusdSpec }) - 7) < 0.000001,
-);
-function effectiveScalpRiskPercentForTest(configured) {
-  return configured > 0 ? Math.min(0.5, configured) : 0.25;
-}
-check(
-  "scalp defaults to 0.25% but never raises a stricter user/admin cap",
-  effectiveScalpRiskPercentForTest(0) === 0.25 && effectiveScalpRiskPercentForTest(0.1) === 0.1,
-);
-check(
-  "scalp caps an aggressive configured risk at 0.5%",
-  effectiveScalpRiskPercentForTest(3) === 0.5,
 );
 
 console.log("\n=== confirmAndSendOrder's sideValid: a BUY order with no broker-side TP (tp1=null) must not be spuriously rejected ===");
@@ -529,86 +491,24 @@ check("mid-month resolves to the 1st of that month", startOfMonthUtc(new Date("2
 check("the 1st itself resolves to itself", startOfMonthUtc(new Date("2026-08-01T00:00:01Z")).toISOString() === "2026-08-01T00:00:00.000Z");
 check("crosses a real year boundary correctly (Jan 2027)", startOfMonthUtc(new Date("2027-01-15T00:00:00Z")).toISOString() === "2027-01-01T00:00:00.000Z");
 
-console.log("\n=== secure_half_priority_enabled: staged partial-close plans ===");
+console.log("\n=== secure_half_priority_enabled: half-target formulas (Case A open-time, Case B trigger) ===");
 
-// Copies of the pure decision branches used when automatic orders are created.
-// They ensure TP1 remains an internal trigger while TP2, when applicable, is
-// the actual broker target. No automatic position is ever opened with TP1
-// merely halved by this preference.
-function swingPartialPlanForTest({ enabled, hybridTarget = null, trailingOnly = false, tp1, tp2 }) {
-  const partialCloseEnabled = Boolean(enabled)
-    && hybridTarget == null
-    && Number.isFinite(Number(tp1))
-    && Number.isFinite(Number(tp2));
-  const baseBrokerTarget = hybridTarget ?? (trailingOnly ? null : tp1);
-  return {
-    partialCloseEnabled,
-    partialCloseTarget: partialCloseEnabled ? Number(tp1) : null,
-    brokerTakeProfit: partialCloseEnabled && !trailingOnly ? Number(tp2) : baseBrokerTarget,
-  };
-}
-function scalpPartialPlanForTest({ enabled, hybridTarget = null, tp }) {
-  const partialCloseEnabled = Boolean(enabled) && hybridTarget == null && Number.isFinite(Number(tp));
-  return {
-    partialCloseEnabled,
-    partialCloseTarget: partialCloseEnabled ? Number(tp) : null,
-    brokerTakeProfit: hybridTarget,
-  };
-}
+// Copy of processAutoTradeForUser's Case A open-time formula.
+function halfTpAtOpen(entry, tp1) { return entry + (tp1 - entry) * 0.5; }
+// Copy of checkTrailingStops' Case B halfway-to-tp2 trigger formula.
+function halfTargetFromTp2(buy, entry, tp2) { return buy ? entry + (tp2 - entry) * 0.5 : entry - (entry - tp2) * 0.5; }
 
-const stagedFixedPlan = swingPartialPlanForTest({ enabled: true, tp1: 1.11, tp2: 1.12 });
-check("fixed-TP swing keeps TP1 internal and sends TP2 to the broker", stagedFixedPlan.partialCloseEnabled && stagedFixedPlan.partialCloseTarget === 1.11 && stagedFixedPlan.brokerTakeProfit === 1.12);
-const stagedTrailingPlan = swingPartialPlanForTest({ enabled: true, trailingOnly: true, tp1: 1.11, tp2: 1.12 });
-check("trailing swing arms TP1 partial protection without inventing a broker TP", stagedTrailingPlan.partialCloseEnabled && stagedTrailingPlan.partialCloseTarget === 1.11 && stagedTrailingPlan.brokerTakeProfit === null);
-const hybridPlan = swingPartialPlanForTest({ enabled: true, hybridTarget: 1.115, tp1: 1.11, tp2: 1.12 });
-check("hybrid target remains distinct from staged partial protection", !hybridPlan.partialCloseEnabled && hybridPlan.brokerTakeProfit === 1.115);
-const disabledPlan = swingPartialPlanForTest({ enabled: false, tp1: 1.11, tp2: 1.12 });
-check("disabled preference leaves the original fixed broker TP unchanged", !disabledPlan.partialCloseEnabled && disabledPlan.partialCloseTarget === null && disabledPlan.brokerTakeProfit === 1.11);
-const scalpPlan = scalpPartialPlanForTest({ enabled: true, tp: 4405 });
-check("scalp arms TP1 partial protection without a full broker TP", scalpPlan.partialCloseEnabled && scalpPlan.partialCloseTarget === 4405 && scalpPlan.brokerTakeProfit === null);
-
-console.log("=== quick partial TP: target stays directional, capped, and order-specific ===");
-
-const QUICK_PARTIAL_TARGET_R_FOR_TEST = 1.25;
-function quickPartialTargetForTest(direction, entry, sl, analyticalTarget, enabled) {
-  if (!enabled || (direction !== "ACHAT" && direction !== "VENTE")) return null;
-  const entryPrice = Number(entry);
-  const stopPrice = Number(sl);
-  const targetPrice = Number(analyticalTarget);
-  const risk = Math.abs(entryPrice - stopPrice);
-  if (!(entryPrice > 0) || !(risk > 0) || !(targetPrice > 0)) return null;
-  const buy = direction === "ACHAT";
-  const analyticalTargetR = buy
-    ? (targetPrice - entryPrice) / risk
-    : (entryPrice - targetPrice) / risk;
-  if (!(analyticalTargetR > 0)) return null;
-  const selectedTargetR = Math.min(analyticalTargetR, QUICK_PARTIAL_TARGET_R_FOR_TEST);
-  return buy
-    ? entryPrice + selectedTargetR * risk
-    : entryPrice - selectedTargetR * risk;
-}
-
-check(
-  "quick partial target caps a buy and a sell at 1.25R without changing a closer analytical TP",
-  quickPartialTargetForTest("ACHAT", 100, 98, 110, true) === 102.5
-    && quickPartialTargetForTest("VENTE", 100, 102, 90, true) === 97.5
-    && quickPartialTargetForTest("ACHAT", 100, 98, 101, true) === 101,
-);
-check(
-  "quick partial target rejects a disabled, invalid, or backwards plan",
-  quickPartialTargetForTest("ACHAT", 100, 98, 110, false) === null
-    && quickPartialTargetForTest("ACHAT", 100, 100, 110, true) === null
-    && quickPartialTargetForTest("VENTE", 100, 102, 110, true) === null,
-);
+check("Case A, BUY: half TP sits exactly midway between entry and the full 1.6R target", halfTpAtOpen(1.1000, 1.1160) === 1.1080);
+check("Case A, SELL: half TP sits exactly midway (entry above tp1)", Math.round(halfTpAtOpen(1.1000, 1.0840) * 10000) / 10000 === 1.0920);
+check("Case B, BUY: half-target trigger sits midway between entry and tp2 (2.5R reference)", halfTargetFromTp2(true, 4400, 4450) === 4425);
+check("Case B, SELL: half-target trigger sits midway (tp2 below entry)", halfTargetFromTp2(false, 4400, 4350) === 4375);
 
 console.log("=== distributed scheduler lease: autonomous execution stays single-flight across replicas ===");
 const serverSource = await readFile(new URL("../server.mjs", import.meta.url), "utf8");
 const ciSource = await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
 const apiTestSource = await readFile(new URL("../scripts/api-tests.mjs", import.meta.url), "utf8");
 const readmeSource = await readFile(new URL("../README.md", import.meta.url), "utf8");
-const backtestStyleSource = await readFile(new URL("../scripts/backtest-analysis-styles-realistic.mjs", import.meta.url), "utf8");
-const exitRulesSource = await readFile(new URL("../trading-exit-rules.mjs", import.meta.url), "utf8");
-const brokerE2eSource = await readFile(new URL("../scripts/broker-e2e-tests.mjs", import.meta.url), "utf8");
+const backtestStyleSource = await readFile(new URL("../scripts/backtest-analysis-styles.mjs", import.meta.url), "utf8");
 const packageSource = await readFile(new URL("../package.json", import.meta.url), "utf8");
 check("Render runbook documents broker encryption, push keys and readiness", readmeSource.includes("BROKER_CREDENTIALS_ENCRYPTION_KEY") && readmeSource.includes("VAPID_PUBLIC_KEY") && readmeSource.includes("VAPID_PRIVATE_KEY") && readmeSource.includes("/api/ready"));
 check("durable auto-trade lease table exists", /CREATE TABLE IF NOT EXISTS auto_trade_leases/.test(serverSource));
@@ -631,7 +531,7 @@ check("position modification lease table exists", /CREATE TABLE IF NOT EXISTS tr
 check("secure-half acquires a durable position lease", /tryAcquireTradeOperationLease\(order\.id, "position-modify"\)/.test(serverSource));
 check("trailing acquires a durable position lease per order", /tryAcquireTradeOperationLease\(row\.order_id, "position-modify"\)/.test(serverSource));
 check("position modification leases are always released", /releaseTradeOperationLease\(row\.order_id, "position-modify", positionLeaseToken\)/.test(serverSource) && /releaseTradeOperationLease\(order\.id, "position-modify", leaseToken\)/.test(serverSource));
-check("scalp timeout shares the position mutex with trailing", /closeBrokerPosition\(credentials, brokerPositionId\)/.test(serverSource) && /tryAcquireTradeOperationLease\(row\.order_id, "position-modify"\)/.test(serverSource));
+check("scalp timeout shares the position mutex with trailing", /closeBrokerPosition\(credentials, latestRow\.broker_order_id\)/.test(serverSource) && /tryAcquireTradeOperationLease\(row\.order_id, "position-modify"\)/.test(serverSource));
 check("scalp close network failures are marked uncertain", /async function closeBrokerPosition[\s\S]{0,1800}broker_request_uncertain/.test(serverSource));
 check("secure-half and trailing share one mutex namespace", serverSource.includes('"position-modify"'));
 check("trailing rereads the order after locking", /const latestOrderRow = await sqlGet/.test(serverSource) && /Object\.assign\(row, latestOrderRow\)/.test(serverSource));
@@ -703,7 +603,6 @@ check("static files stay confined and internal paths are denied", serverSource.i
 check("session deletion preserves Secure", serverSource.includes("clearSessionCookie(res, req = null)") && serverSource.includes("Max-Age=0\" + secure"));
 check("news requests are normalized and bounded", serverSource.includes("normalizedSymbol = normalizePair") && serverSource.includes("const newsInFlight = new Map()") && serverSource.includes("memoryCache.news.size > 32"));
 const authClientSource = await readFile(new URL("../assets/auth.js", import.meta.url), "utf8");
-const notificationStylesSource = await readFile(new URL("../assets/oracle-extras.css", import.meta.url), "utf8");
 check("authenticated frontend requests have bounded timeouts", authClientSource.includes("function fetchWithTimeout(url, options = {})") && authClientSource.includes("AbortSignal.timeout(CLIENT_REQUEST_TIMEOUT_MS)") && !/await fetch\(/.test(authClientSource));
 check("user UI separates last evaluation from current lease", authClientSource.includes("another_execution_instance_running") && authClientSource.includes("function autoTradeLeaseSummary") && authClientSource.includes("slotStatus.executionLease"));
 check("external alert and email calls have bounded timeouts", serverSource.includes("signal: AbortSignal.timeout(3500)") && serverSource.includes("signal: AbortSignal.timeout(10000)"));
@@ -759,11 +658,11 @@ check(
     serverSource.includes("if (historiesInFlight?.key === usableKey) return historiesInFlight.promise;"),
 );
 check(
-  "market cache avoids repeated Neon reads and batches timeframe writes",
+  "market cache avoids repeated Neon reads and price writes",
   serverSource.includes("if (memoryCache.marketDocument) return memoryCache.marketDocument;") &&
     serverSource.includes("MARKET_CACHE_PERSIST_INTERVAL_MS = boundedEnvNumber(env.MARKET_CACHE_PERSIST_INTERVAL_SECONDS, 600, 60, 86400) * 1000") &&
     serverSource.includes("if (!force && Date.now() - memoryCache.marketCachePersistedAt < MARKET_CACHE_PERSIST_INTERVAL_MS) return trimmed") &&
-    serverSource.includes("await saveMarketCache(historyCacheUpdate(cache, { [symbol]: bars }, options));"),
+    serverSource.includes("}, { force: true });"),
 );
 check(
   "frontend score refresh lock also recovers after rendering errors",
@@ -816,65 +715,8 @@ check('admin pages stay airy and responsive', adminContentPageSource.includes('a
 
 console.log("=== hybrid trailing: opt-in, bounded pairs, future orders only ===");
 const dashboardHybridSource = await readFile(new URL("../dashboard.html", import.meta.url), "utf8");
-check(
-  "small-capital precision mode never narrows a stop and rejects incompatible minimum lots",
-  serverSource.includes("user_precision_entry_only")
-    && serverSource.includes("precision_entry_requires_capital_cap")
-    && serverSource.includes("precision_entry_minimum_lot_risk_exceeds_budget")
-    && serverSource.includes("allowMinVolumeFloor: !precisionEntryOnly")
-    && dashboardHybridSource.includes('data-pref-toggle="userPrecisionEntryOnly"')
-    && authClientSource.includes("userPrecisionEntryOnly"),
-);
-
-check(
-  "small-capital precision mode rejects unaffordable spread costs and same-pair pyramiding",
-  serverSource.includes("precision_entry_target_cost_not_viable")
-    && serverSource.includes("estimateRoundTripSpreadCost")
-    && serverSource.includes("isTargetCostViable")
-    && serverSource.includes("precisionEntryOnly || !AUTO_ALLOW_PYRAMIDING")
-    && serverSource.includes("precision_entry_pair_already_open")
-    && serverSource.includes("precision_entry_scalp_research_rejected")
-    && authClientSource.includes("precisionCostIncompatible")
-    && authClientSource.includes("precisionPyramiding")
-    && dashboardHybridSource.includes("data-scalp-precision-note"),
-);
 const scalpBacktestSource = await readFile(new URL("../scripts/backtest-scalp-trailing-stop.mjs", import.meta.url), "utf8");
 const swingBacktestSource = await readFile(new URL("../scripts/backtest-swing-trailing-stop.mjs", import.meta.url), "utf8");
-const smallAccountBacktestSource = await readFile(new URL("../scripts/backtest-small-account-swing.mjs", import.meta.url), "utf8");
-const pyramidingBacktestSource = await readFile(new URL("../scripts/backtest-swing-pyramiding.mjs", import.meta.url), "utf8");
-const microPriceActionBacktestSource = await readFile(new URL("../scripts/backtest-scalp-price-action-smc.mjs", import.meta.url), "utf8");
-const meanReversionValidationSource = await readFile(new URL("../scripts/backtest-scalp-fx-drawdown.mjs", import.meta.url), "utf8");
-const trailingTestParams = { trailActivationR: 1, trailR: 0.5, trailBufferR: 0.15 };
-check(
-  "trailing stop leaves the original stop untouched before activation",
-  computeTrailingStopPrice(100, "ACHAT", 10, 109.9, trailingTestParams) === null,
-);
-check(
-  "trailing stop locks a meaningful gain immediately at activation",
-  computeTrailingStopPrice(100, "ACHAT", 10, 110, trailingTestParams) === 105
-    && computeTrailingStopPrice(100, "VENTE", 10, 90, trailingTestParams) === 95,
-);
-check(
-  "trailing stop keeps its positive buffer when the peak is too close",
-  computeTrailingStopPrice(100, "ACHAT", 10, 102, { trailActivationR: 0.2, trailR: 0.5, trailBufferR: 0.15 }) === 101.5,
-);
-const xauSwingTrailingParams = SWING_TRAILING_PARAMS_BY_PAIR["XAU/USD"];
-check(
-  "XAU swing trailing activates at 0.6R and locks a positive floor",
-  xauSwingTrailingParams?.trailActivationR === 0.6
-    && xauSwingTrailingParams.trailR === 0.5
-    && computeTrailingStopPrice(100, "ACHAT", 10, 105.9, xauSwingTrailingParams) === null
-    && computeTrailingStopPrice(100, "ACHAT", 10, 106, xauSwingTrailingParams) === 101.5
-    && computeTrailingStopPrice(100, "VENTE", 10, 94, xauSwingTrailingParams) === 98.5,
-);
-check(
-  "swing research reuses the shared production trailing rule",
-  swingBacktestSource.includes("SWING_TRAILING_PARAMS_BY_PAIR")
-    && smallAccountBacktestSource.includes("SWING_TRAILING_PARAMS_BY_PAIR")
-    && smallAccountBacktestSource.includes("computeTrailingStopPrice(")
-    && pyramidingBacktestSource.includes("SWING_TRAILING_PARAMS_BY_PAIR")
-    && pyramidingBacktestSource.includes("computeTrailingStopPrice("),
-);
 check(
   "hybrid preference is durable and OFF by default",
   serverSource.includes('ensureColumn("auto_trading_accounts", "hybrid_trailing_enabled integer NOT NULL DEFAULT 0")')
@@ -906,37 +748,6 @@ check(
     return block.length > 0 && !block.includes("UPDATE trade_orders") && block.includes("future-only");
   })(),
 );
-check(
-  "quick partial preference is durable, defaults OFF, and exposes its state",
-  serverSource.includes('ensureColumn("auto_trading_accounts", "quick_partial_tp_enabled integer NOT NULL DEFAULT 0")')
-    && serverSource.includes("quick_partial_tp_enabled = excluded.quick_partial_tp_enabled")
-    && serverSource.includes("quickPartialTpEnabled: Boolean(Number(row?.quick_partial_tp_enabled))"),
-);
-check(
-  "quick partial uses a named R cap and the analytical target for each new order",
-  serverSource.includes("const QUICK_PARTIAL_TARGET_R = 1.25")
-    && serverSource.includes("Math.min(analyticalTargetR, QUICK_PARTIAL_TARGET_R)")
-    && serverSource.includes("const partialCloseTarget = quickPartialTarget ?? secureHalfTarget"),
-);
-check(
-  "quick partial endpoint accepts only real booleans and never rewrites open orders",
-  (() => {
-    const start = serverSource.indexOf('url.pathname === "/api/auto-trade/toggle-quick-partial-tp"');
-    const end = serverSource.indexOf('url.pathname === "/api/auto-trade/toggle-secure-half"', start);
-    const block = start >= 0 && end > start ? serverSource.slice(start, end) : "";
-    return block.length > 0
-      && block.includes("body?.enabled !== true && body?.enabled !== false")
-      && block.includes("future-only")
-      && !block.includes("UPDATE trade_orders");
-  })(),
-);
-check(
-  "quick partial preference stays client-visible but independent from broker secrets",
-  dashboardHybridSource.includes("data-quick-partial-tp-toggle")
-    && authClientSource.includes("/api/auto-trade/toggle-quick-partial-tp")
-    && authClientSource.includes("status.quickPartialTpEnabled")
-    && !/quickPartialTpEnabled[\s\S]{0,240}broker_(?:demo|live)_token/.test(serverSource),
-);
 
 // Small pure copy of the server allowlist rule: disabled or non-validated pairs
 // must never receive a broker TP just because the account-level toggle is on.
@@ -956,50 +767,15 @@ check("hybrid gives validated scalp XAU/USD its fixed TP", hybridTargetForTest("
 check(
   "backtests compare the hybrid exit instead of only printing a label",
   scalpBacktestSource.includes("function simulateHybridTpTrailingStop")
-    && scalpBacktestSource.includes('import { computeTrailingStopPrice }')
     && scalpBacktestSource.includes("HYBRIDE (TP fixe + trailing")
     && scalpBacktestSource.includes("function printTemporalBreakdown")
     && scalpBacktestSource.includes("JOURS actifs")
     && scalpBacktestSource.includes('["month", "year"]')
     && swingBacktestSource.includes("function simulateHybridTpTrailingStop")
-    && swingBacktestSource.includes("SWING_TRAILING_PARAMS_BY_PAIR")
     && swingBacktestSource.includes("HYBRIDE TP1 1.6R + trailing actuel")
     && swingBacktestSource.includes("function printTemporalBreakdown")
     && swingBacktestSource.includes("JOURS actifs")
     && swingBacktestSource.includes('["month", "year"]'),
-);
-check(
-  "partial-TP research keeps the production-style breakeven and shared trailing rule",
-  scalpBacktestSource.includes("function simulatePartialTpTrailingStop")
-    && scalpBacktestSource.includes("scalpBreakevenPriceBuffer")
-    && scalpBacktestSource.includes("demi-volume executable")
-    && scalpBacktestSource.includes("computeTrailingStopPrice(")
-    && swingBacktestSource.includes("function simulatePartialTpTrailingStop")
-    && swingBacktestSource.includes("swingBreakevenPriceBuffer")
-    && swingBacktestSource.includes("demi-volume executable")
-    && swingBacktestSource.includes("computeTrailingStopPrice("),
-);
-check(
-  "quick-TP research caps targets and selects them on training data only",
-  scalpBacktestSource.includes("const QUICK_PARTIAL_TARGET_RS = [0.5, 0.75, 1, 1.25]")
-    && scalpBacktestSource.includes("Math.min(analyticalTargetR, requestedTargetR)")
-    && scalpBacktestSource.includes("sort((a, b) => (b.train.avgR ?? -99) - (a.train.avgR ?? -99))")
-    && scalpBacktestSource.includes("quickBeatsTrailing")
-    && swingBacktestSource.includes("const QUICK_PARTIAL_TARGET_RS = [0.5, 0.75, 1, 1.25]")
-    && swingBacktestSource.includes("Math.min(1.6, requestedTargetR)")
-    && swingBacktestSource.includes("analysis.currentTrailingTrain")
-    && swingBacktestSource.includes("analysis.currentTrailingTest"),
-);
-check(
-  "full quick-TP research remains separate from partial exits and trailing",
-  scalpBacktestSource.includes("TP RAPIDE 100%")
-    && scalpBacktestSource.includes("function simulateFixedTp(bars, signalIndex, signal, p, spreadPct, requestedTargetR = null)")
-    && scalpBacktestSource.includes("const quickFullTargetResults")
-    && scalpBacktestSource.includes("quickFullBeatsTrailing")
-    && swingBacktestSource.includes("function simulateFixedQuickTp")
-    && swingBacktestSource.includes("TP RAPIDE 100%")
-    && swingBacktestSource.includes("const quickFullTargetResults")
-    && swingBacktestSource.includes("quickFullBeatsTrailing"),
 );
 check(
   "dashboard labels the experiment and future-only behavior clearly",
@@ -1013,33 +789,6 @@ check(
   authClientSource.includes("/api/auto-trade/toggle-hybrid-trailing")
     && authClientSource.includes("data-hybrid-trailing-toggle")
     && authClientSource.includes("status.hybridTrailingEnabled"),
-);
-check(
-  "quick partial dashboard explains its 50 percent exit and its future-only scope",
-  dashboardHybridSource.includes("TP rapide")
-    && dashboardHybridSource.includes("50 %")
-    && dashboardHybridSource.includes("nouvelles positions")
-    && authClientSource.includes("partialCloseTarget"),
-);
-check(
-  "micro price-action research stays offline, cost-aware, and chronologically validated",
-  microPriceActionBacktestSource.includes("local Dukascopy M1 CSV files")
-    && microPriceActionBacktestSource.includes("H1/M15 trend alignment")
-    && microPriceActionBacktestSource.includes("MAX_COST_R")
-    && microPriceActionBacktestSource.includes("VALIDATION_FOLDS")
-    && microPriceActionBacktestSource.includes("stop-first rule")
-    && !microPriceActionBacktestSource.includes("fetch(")
-    && !microPriceActionBacktestSource.includes("server.mjs"),
-);
-check(
-  "mean-reversion validation reports its real duration and rejects unsafe small-account drawdowns",
-  meanReversionValidationSource.includes("maxHoldBars: 60")
-    && meanReversionValidationSource.includes("hold60")
-    && meanReversionValidationSource.includes("function summarizeTestTrades")
-    && meanReversionValidationSource.includes("Verdict petit compte")
-    && meanReversionValidationSource.includes("SMALL_ACCOUNT_MAX_DRAWDOWN_R = 10")
-    && !meanReversionValidationSource.includes("fetch(")
-    && !meanReversionValidationSource.includes("server.mjs"),
 );
 
 console.log("=== audit trail: snapshots, news fail-safe, and broker execution price ===");
@@ -1078,7 +827,7 @@ check(
 check(
   "automatic repetition and losing streaks are fail-closed by default",
   serverSource.includes('env.AUTO_ALLOW_PYRAMIDING === "true"')
-    && serverSource.includes('pairOpenCount > 0 && (precisionEntryOnly || !AUTO_ALLOW_PYRAMIDING)')
+    && serverSource.includes('pairOpenCount > 0 && !AUTO_ALLOW_PYRAMIDING')
     && serverSource.includes("recentAutoLossStreak")
     && serverSource.includes("consecutive_auto_losses_circuit_breaker")
     && serverSource.includes("AUTO_CONSECUTIVE_LOSS_LIMIT"),
@@ -1117,36 +866,6 @@ check(
     && scalpProcessBlock.includes("signalAffectedByNews(pair, event.currency)")
     && scalpProcessBlock.includes("newsSnapshot: scalpNewsContext")
     && scalpProcessBlock.includes("scalpDataSnapshot"),
-);
-check(
-  "scalp requires exact D1/H4/H1/M15/M5/M1 histories before it can open a position",
-  serverSource.includes("const SCALP_TIMEFRAME_PLAN")
-    && serverSource.includes("const SCALP_TIMEFRAMES")
-    && scalpProcessBlock.includes("SCALP_TIMEFRAMES.map")
-    && scalpProcessBlock.includes("requireExactTimeframe: true")
-    && scalpProcessBlock.includes("buildScalpMultiTimeframeSignal"),
-);
-check(
-  "a scalp uses M5 for its setup, M1 only for entry confirmation, and M15/M5 for its stop structure",
-  serverSource.includes("function buildScalpStructuralStop")
-    && serverSource.includes("m15History: histories.M15")
-    && serverSource.includes("m5History: histories.M5")
-    && serverSource.includes("computeScalpMeanReversionSignal(pair, price, histories.M5)")
-    && serverSource.includes("scalpEntryCandleConfirms(m5Signal.direction, histories.M1, snapshots.M5)")
-    && serverSource.includes("signalTimeframe: SCALP_TIMEFRAME_PLAN.signal")
-    && serverSource.includes("entryTimeframe: SCALP_TIMEFRAME_PLAN.entry"),
-);
-check(
-  "minimum-lot protection is capped at 2%, never the former 15% exception",
-  serverSource.includes("const SMALL_ACCOUNT_MIN_LOT_RISK_PCT = 2")
-    && !serverSource.includes("const SMALL_ACCOUNT_MIN_LOT_RISK_PCT = 15"),
-);
-check(
-  "each new scalp persists its horizons, stop distance and estimated loss for dashboard audit",
-  serverSource.includes('ensureColumn("trade_orders", "signal_timeframe text")')
-    && serverSource.includes('ensureColumn("trade_orders", "estimated_max_loss_amount real")')
-    && serverSource.includes("risk_percent_at_trade, signal_timeframe, entry_timeframe, setup_timeframe, sl_distance")
-    && serverSource.includes("estimatedMaxLossAmount"),
 );
 check(
   "execution columns are persisted and exposed without replacing analytical entry",
@@ -1241,16 +960,15 @@ check(
 );
 check(
   'the total account cap remains explicit and tighter user limits still win',
-  serverSource.includes('DEFAULT_MAX_CONCURRENT_POSITIONS = 10')
-    && serverSource.includes('account.max_concurrent_positions || DEFAULT_MAX_CONCURRENT_POSITIONS')
+  serverSource.includes('account.max_concurrent_positions || 3')
     && serverSource.includes('account.user_max_concurrent_positions')
     && serverSource.includes('effectiveMaxConcurrentPositions: combineTightened')
     && serverSource.includes('max_concurrent_positions_reached'),
 );
 check(
-  'new admin approvals default to ten positions without changing existing explicit limits',
-  adminPremiumSource.includes('maxConcurrentPositions ?? DEFAULT_MAX_CONCURRENT_POSITIONS')
-    && serverSource.includes('Number(body?.maxConcurrentPositions) || DEFAULT_MAX_CONCURRENT_POSITIONS'),
+  'new admin approvals default to three positions without changing existing explicit limits',
+  adminPremiumSource.includes('maxConcurrentPositions ?? 3')
+    && serverSource.includes('Number(body?.maxConcurrentPositions) || 3'),
 );
 check(
   'autonomous sizing requires fresh broker balance, equity, free margin, and permission',
@@ -1350,27 +1068,6 @@ check(
     && authClientSource.indexOf('startNotificationsFallback();') < authClientSource.indexOf('const performance = await fetchJson'),
 );
 check(
-  'notification centre opens before dashboard requests and remains mobile-safe',
-  authClientSource.includes('startNotificationPanel();\n    // Let the rest of this deferred script initialize')
-    && authClientSource.includes('function startNotificationPanel()')
-    && authClientSource.includes('void refreshNotifications();')
-    && dashboardHybridSource.includes('aria-controls="notification-center"')
-    && dashboardHybridSource.includes('id="notification-center"')
-    && notificationStylesSource.includes('.auth-notif-panel { position: fixed;'),
-);
-check(
-  'opened robot cycles expose candidates, opened pairs, capacity, and skip reasons',
-  serverSource.includes('const candidatePairs = candidates.slice(0, 10)')
-    && serverSource.includes('const openedPairs = []')
-    && serverSource.includes('openedPairs.push({ pair: signal.paire, direction: signal.direction })')
-    && serverSource.includes('candidatePairs,')
-    && serverSource.includes('openCount,')
-    && serverSource.includes('maxConcurrent,')
-    && authClientSource.includes('reason === "opened_trade" || reason === "no_valid_setup_this_tick"')
-    && authClientSource.includes('position(s) ouverte(s) sur')
-    && authClientSource.includes('candidats :'),
-);
-check(
   'dashboard runtime distinguishes approval blockers from an active scheduler',
   authClientSource.includes('Approbation du robot en attente')
     && authClientSource.includes('Compte requis')
@@ -1385,13 +1082,12 @@ check(
     && !authClientSource.includes('renderTradeOrders(data?.orders || [], Boolean(data?.brokerConfigured))'),
 );
 check(
-  'live positions are matched by broker slot and position id',
+  'live positions are matched by broker slot and order id',
   authClientSource.includes('data-broker-slot')
     && authClientSource.includes('data-broker-slot="${escapeHtml(order.brokerSlot || "")}"')
     && authClientSource.includes('data-broker-slot="${escapeHtml(item.brokerSlot || "")}"')
-    && authClientSource.includes('data-broker-position-id')
     && authClientSource.includes('`${p.brokerSlot || ""}:${p.id}`')
-    && authClientSource.includes('`${card.dataset.brokerSlot || ""}:${card.dataset.brokerPositionId}`'),
+    && authClientSource.includes('`${card.dataset.brokerSlot || ""}:${card.dataset.brokerOrderId}`'),
 );
 check(
   'push test is explicit, authenticated, and rate-limited',
@@ -1403,16 +1099,6 @@ check(
     && authClientSource.includes('push_subscribe_rejected')
     && authClientSource.includes('push_unsubscribe_rejected')
     && dashboardHybridSource.includes('data-push-test'),
-);
-check(
-  'mobile push activation keeps the permission request in the direct tap path',
-  authClientSource.includes('function isAppleMobileOutsideInstalledApp()')
-    && authClientSource.includes('data-push-enable')
-    && authClientSource.includes('const requestedPermission = !activeTopics.has(topic) && Notification.permission === "default"')
-    && authClientSource.includes('await Notification.requestPermission()')
-    && dashboardHybridSource.includes('data-push-enable')
-    && dashboardHybridSource.includes('icon-192.png')
-    && notificationStylesSource.includes('.dashboard-page .oracle-links > a'),
 );
 check(
   'trade history exposes execution details and a quiet-bot diagnosis',
@@ -1517,114 +1203,8 @@ check(
 check(
   'style backtest is wired to the same pure engines',
   backtestStyleSource.includes("buildStyleSignal")
-    && backtestStyleSource.includes("rolling held-out windows")
-    && backtestStyleSource.includes("local M1 data")
-    && backtestStyleSource.includes("production staged trailing stop")
-    && backtestStyleSource.includes("exitPrice - entryFill")
-    && backtestStyleSource.includes("entryFill - exitPrice")
-    && backtestStyleSource.includes('status: "insufficient_data"')
-    && backtestStyleSource.includes("MINIMUM_DAILY_BARS")
-    && backtestStyleSource.includes("../trading-exit-rules.mjs")
-    && serverSource.includes("./trading-exit-rules.mjs")
-    && exitRulesSource.includes("export function computeTrailingStopPrice")
-    && exitRulesSource.includes("XAU/USD")
+    && backtestStyleSource.includes("70% train / 30% held-out test")
     && packageSource.includes("backtest:styles"),
-);
-check(
-  'real broker E2E fails closed before any order when MetaApi preflight is invalid',
-  brokerE2eSource.includes("let brokerReady = false")
-    && brokerE2eSource.includes('getRealPrice("EURUSD")')
-    && brokerE2eSource.includes("brokerPreflightError")
-    && brokerE2eSource.includes("skip: !hasSecrets || !brokerReady")
-    && brokerE2eSource.includes("await stopServerProcess()")
-    && brokerE2eSource.includes("removeTemporaryFile"),
-);
-function partialCloseTargetReachedForTest(direction, currentPrice, target) {
-  if (!(currentPrice > 0) || !(target > 0)) return false;
-  return direction === "ACHAT" ? currentPrice >= target : currentPrice <= target;
-}
-function partialCloseVolumeForTest(position, specification) {
-  const currentVolume = Number(position?.volume);
-  const minVolume = Number(specification?.minVolume);
-  const volumeStep = Number(specification?.volumeStep);
-  if (!(currentVolume > 0) || !(minVolume > 0) || !(volumeStep > 0)) return null;
-  const closeVolume = Math.floor((currentVolume / 2) / volumeStep + 1e-9) * volumeStep;
-  const remainingVolume = currentVolume - closeVolume;
-  if (!(closeVolume >= minVolume) || !(remainingVolume >= minVolume)) return null;
-  return Number(closeVolume.toFixed(8));
-}
-function breakevenStopForTest({ entry, direction, currentPrice }) {
-  const buffer = executionCostBuffer();
-  const buy = direction === "ACHAT";
-  const desired = buy ? entry + buffer : entry - buffer;
-  const safe = buy ? currentPrice - buffer : currentPrice + buffer;
-  const stop = buy ? Math.min(desired, safe) : Math.max(desired, safe);
-  return buy ? (stop > entry ? stop : null) : (stop < entry ? stop : null);
-}
-check(
-  'partial protection has durable fields and a dedicated MetaApi action',
-  serverSource.includes("broker_take_profit real")
-    && serverSource.includes("broker_position_id text")
-    && serverSource.includes("partial_close_enabled integer NOT NULL DEFAULT 0")
-    && serverSource.includes("partial_close_status text NOT NULL DEFAULT 'disabled'")
-    && serverSource.includes("breakeven_applied integer NOT NULL DEFAULT 0")
-    && serverSource.includes('actionType: "POSITION_PARTIAL"')
-    && serverSource.includes('clientId: String(order.id)')
-    && serverSource.includes('async function resolveBrokerPositionId')
-    && serverSource.includes('brokerPositionId = await resolveBrokerPositionId')
-    && serverSource.includes("numericCode !== 10009")
-    && serverSource.includes("partial_close_status = 'uncertain'")
-    && serverSource.includes("if (partialProtectionBlocked) continue"),
-);
-check(
-  'partial protection never reuses legacy TP-halving or a full-close fallback',
-  serverSource.includes('if (order.partialCloseEnabled)')
-    && serverSource.includes('error: "partial_close_already_armed"')
-    && serverSource.includes('AND o.partial_close_enabled = 0')
-    && serverSource.includes('partialCloseVolumeForPosition(openPosition, specification)')
-    && serverSource.includes('body: JSON.stringify({ actionType: "POSITION_PARTIAL"')
-    && serverSource.includes('if (partialActionPerformed) continue'),
-);
-check(
-  'staged protection stays readable and hides the obsolete manual action',
-  dashboardHybridSource.includes('data-autotrade-preferences-section-secure-half')
-    && dashboardHybridSource.includes('TP1')
-    && dashboardHybridSource.includes('TP2')
-    && authClientSource.includes('function partialProtectionLabel')
-    && authClientSource.includes('order.status === "SENT" && order.brokerOrderId && !order.partialCloseEnabled')
-    && authClientSource.includes('/api/auto-trade/toggle-secure-half'),
-);
-check(
-  'all broker position actions use position ids, not only opening order ids',
-  serverSource.includes('modifyBrokerPositionStopLoss(credentials, brokerPositionId')
-    && serverSource.includes('partialCloseBrokerPosition(credentials, brokerPositionId')
-    && serverSource.includes('closeBrokerPosition(credentials, brokerPositionId)')
-    && serverSource.includes('broker_position_id = ? WHERE id = ?')
-    && !/(?:modifyBrokerPositionStopLoss|partialCloseBrokerPosition|closeBrokerPosition)\(credentials, (?:row|order|latestRow)\.broker_order_id/.test(serverSource),
-);
-check(
-  'broker outcome distinguishes TP2 from TP1 and preserves legacy closed rows',
-  serverSource.includes('const brokerTargetIsTp2 = Number(brokerOrder.partial_close_enabled) === 1')
-    && serverSource.includes('brokerTargetIsTp2 ? "TP2_HIT" : "TP1_HIT"')
-    && serverSource.includes('"TP2 touché (confirmé par le broker)."')
-    && serverSource.includes('brokerPositionId || brokerOrder.broker_order_id')
-    && serverSource.includes('if (!brokerPositionId && brokerOutcome.status !== "closed") return { brokerUnavailable: true };'),
-);
-check(
-  'partial close volume respects broker minimums and step increments',
-  partialCloseVolumeForTest({ volume: 0.10 }, { minVolume: 0.01, volumeStep: 0.01 }) === 0.05
-    && partialCloseVolumeForTest({ volume: 0.01 }, { minVolume: 0.01, volumeStep: 0.01 }) === null
-    && partialCloseVolumeForTest({ volume: 0.13 }, { minVolume: 0.01, volumeStep: 0.01 }) === 0.06,
-);
-check(
-  'partial trigger and breakeven directions are symmetric',
-  partialCloseTargetReachedForTest("ACHAT", 101, 101)
-    && !partialCloseTargetReachedForTest("ACHAT", 100.99, 101)
-    && partialCloseTargetReachedForTest("VENTE", 99, 99)
-    && !partialCloseTargetReachedForTest("VENTE", 99.01, 99)
-    && breakevenStopForTest({ entry: 100, direction: "ACHAT", currentPrice: 102 }) === 100.35
-    && breakevenStopForTest({ entry: 100, direction: "VENTE", currentPrice: 98 }) === 99.65
-    && breakevenStopForTest({ entry: 100, direction: "ACHAT", currentPrice: 100.1 }) === null,
 );
 
 console.log(`
