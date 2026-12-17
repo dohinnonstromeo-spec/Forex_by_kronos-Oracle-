@@ -20,7 +20,7 @@ import {
   SWING_TRAILING_PARAMS_BY_PAIR,
   computeTrailingStopPrice,
 } from "./trading-exit-rules.mjs";
-import { analyzeKronosSmc, inspectClosedOhlcHistory } from "./smc-engine.mjs";
+import { analyzeKronosSmc } from "./smc-engine.mjs";
 import {
   analyzeLatestPriceActionScalp,
   KRONOS_PRICE_ACTION_VERSION,
@@ -64,7 +64,7 @@ const env = PA_FORWARD_STANDALONE_REQUESTED
   }
   : loadedEnv;
 const IS_PRODUCTION = String(env.NODE_ENV || "").toLowerCase() === "production";
-const PA_FORWARD_TEST_ENABLED = String(env.KRONOS_PA_FORWARD_TEST_ENABLED ?? (IS_PRODUCTION ? "false" : "true")).trim().toLowerCase() !== "false";
+const PA_FORWARD_TEST_ENABLED = String(env.KRONOS_PA_FORWARD_TEST_ENABLED ?? "true").trim().toLowerCase() !== "false";
 const PA_FORWARD_STANDALONE = String(env.KRONOS_PA_FORWARD_STANDALONE ?? "false").trim().toLowerCase() === "true";
 const PA_FORWARD_SCAN_INTERVAL_MS = boundedEnvNumber(env.KRONOS_PA_FORWARD_SCAN_INTERVAL_SECONDS, 30, 15, 300) * 1000;
 const BROKER_CREDENTIALS_ENCRYPTION_REQUIRED = env.BROKER_CREDENTIALS_ENCRYPTION_REQUIRED === "true" || IS_PRODUCTION;
@@ -4397,29 +4397,9 @@ async function handleApi(req, res, url) {
     try {
       await ensureRelationalTables();
       await sqlGet("SELECT 1");
-      markAnalysisStorageAvailable();
-      sendJson(res, 200, {
-        ok: true,
-        ready: true,
-        storage: { status: "ok" },
-      });
-    } catch (error) {
-      // Readiness describes whether this process can serve the site. PostgreSQL
-      // health is reported separately by /api/health: chartless analysis has a
-      // bounded visitor-quota fallback and can still run while storage is down.
-      // Returning 503 here could make the host keep an older release active even
-      // though the new release is specifically able to serve degraded analysis.
-      markAnalysisStorageUnavailable(error?.message || "storage_unavailable");
-      sendJson(res, 200, {
-        ok: true,
-        ready: true,
-        degraded: true,
-        storage: {
-          status: "unavailable",
-          reasonCode: databaseFailureReasonCode(error),
-        },
-        capabilities: { analysis: "available_with_visitor_quota" },
-      });
+      sendJson(res, 200, { ok: true, ready: true });
+    } catch {
+      sendJson(res, 503, { ok: false, ready: false, error: "storage_unavailable" });
     }
     return;
   }
@@ -5865,20 +5845,15 @@ Réponds en JSON strict:
   }
 
   if (url.pathname === "/api/analyze-chart") {
-    const access = await getAnalysisRequestAccess(req);
-    if (!access.quota.ok) {
-      sendJson(res, 429, access.quota);
+    const session = await currentSession(req);
+    const quota = await consumeQuota(session?.user, "analysis", req);
+    if (!quota.ok) {
+      sendJson(res, 429, quota);
       return;
     }
     const body = await readBody(req);
     const images = normalizeImages(body.images);
-    const result = await runKronosAnalysis({ body, images, req, user: access.session?.user || null });
-    if (access.storageDegraded) {
-      result.meta = {
-        ...(result.meta || {}),
-        storageDegraded: true,
-      };
-    }
+    const result = await runKronosAnalysis({ body, images, req, user: session?.user || null });
     sendJson(res, 200, result);
     return;
   }
@@ -5914,7 +5889,6 @@ async function runKronosAnalysis({ body, images, req, user }) {
     if (body.strategy) body.strategy = sanitizeUserText(body.strategy, 40);
     if (body.risk) body.risk = sanitizeUserText(body.risk, 40);
     body.targetProfile = normalizeTargetProfile(body.targetProfile);
-    const requestedAnalysisMode = String(body.analysisMode || "prudent").trim().toLowerCase();
     const selectedTargetProfile = targetProfileDefinition(body.targetProfile, "ACHAT");
     const targetProfileMeta = {
       targetProfile: body.targetProfile,
@@ -5925,16 +5899,9 @@ async function runKronosAnalysis({ body, images, req, user }) {
       body.capital = Number.isFinite(capital) && capital > 0 ? Math.min(capital, 100_000_000) : null;
     }
     const smcMode = /^smc$/i.test(String(body.style || ""));
-    const chartlessPriceActionMode = !images.length && !smcMode
+    const priceActionResearchMode = !images.length
       && /^price\s*action$/i.test(String(body.style || "Price Action"))
       && isScalpingStrategy(body.strategy || "Scalping");
-    const priceActionResearchMode = !images.length
-      && requestedAnalysisMode === "pa_research"
-      && chartlessPriceActionMode;
-    // Keep the research engine's execution rules separate from the prudent path.
-    // The default can show its non-executable candidates for transparency, but
-    // only the explicit research selection uses its experimental answer format.
-    body.analysisMode = priceActionResearchMode ? "pa_research" : "prudent";
     const imageQuality = assessImageQuality(images);
     if (images.length && imageQuality.score < 20 && !smcMode) {
       const result = {
@@ -5950,7 +5917,7 @@ async function runKronosAnalysis({ body, images, req, user }) {
         meta: { ...targetProfileMeta, imageQuality, decisionReasons: ['DATA_TECHNICAL_WEAK', 'NO_ACTIONABLE_SIGNAL'] },
         noSignal: true,
       };
-      await persistAnalysisBestEffort(result, body, {
+      await recordLearningAnalysis(result, body, {
         livePrice: null,
         imageQuality,
         calibration: null,
@@ -5987,7 +5954,7 @@ async function runKronosAnalysis({ body, images, req, user }) {
         meta: { ...targetProfileMeta, imageQuality, decisionReasons: ['VISION_UNAVAILABLE', 'NO_ACTIONABLE_SIGNAL'] },
         noSignal: true,
       };
-      await persistAnalysisBestEffort(result, body, {
+      await recordLearningAnalysis(result, body, {
         livePrice: null,
         imageQuality,
         calibration: null,
@@ -6018,67 +5985,27 @@ async function runKronosAnalysis({ body, images, req, user }) {
     const chartContext = autoDetectEnabled ? normalizeChartDetection(body.detectedContext) : normalizeChartDetection(null);
     const selectedPair = chartContext.primaryPair || body.pair || "EUR/USD";
     const selectedTimeframe = chartContext.executionTimeframe || body.timeframe || "M5";
-    const independentOhlcMode = !images.length && !smcMode && !priceActionResearchMode;
-    const livePricePromise = getAnalysisPrice(selectedPair).catch((error) => {
-      logOnce("analysis-live-price", `${selectedPair}: ${error.message}`);
-      return null;
-    });
-    let livePrice = independentOhlcMode ? null : await livePricePromise;
+    let livePrice = await getAnalysisPrice(selectedPair);
     // Fired alongside the main history fetch below (independent data, different
     // granularity -- the deterministic engine wasn't backtested per user-chosen
     // timeframe/strategy), awaited together with `answer` further down so this costs
     // an extra fetch, not extra latency.
-    const crossCheckPromise = smcMode || priceActionResearchMode || independentOhlcMode
+    const crossCheckPromise = smcMode || priceActionResearchMode
       ? Promise.resolve(null) : deterministicCrossCheck(selectedPair, livePrice);
-    const historyOptions = {
+    const history = await getHistoryForSymbol(selectedPair, livePrice, {
       timeframe: selectedTimeframe,
       strategy: body.strategy || "Scalping",
-      // The chartless default is the Deriv M1/M5/M15 scalp path. The old
-      // independent-OHLC condition disabled Deriv here, even though strict PA
-      // scalping later required same-venue candles before accepting a setup.
       preferDeriv: isScalpingStrategy(body.strategy || "Scalping"),
-      allowHistoricalWithoutLive: !images.length,
-      requireExactTimeframe: smcMode || priceActionResearchMode
-        || (/^price\s*action$/i.test(String(body.style || "Price Action")) && isScalpingStrategy(body.strategy || "Scalping")),
+      requireExactTimeframe: smcMode || priceActionResearchMode,
       requireOpen: smcMode,
-      historyBudgetMs: deepAnalysis ? 11000 : images.length ? 3500 : 12000,
-    };
-    let history;
-    if (independentOhlcMode) {
-      const historyPromise = getHistoryForSymbol(selectedPair, null, historyOptions);
-      [history, livePrice] = await Promise.all([
-        historyPromise,
-        promiseWithTimeout(livePricePromise, 1800, null),
-      ]);
-      // A successful Deriv candle response means symbol discovery has completed;
-      // the parallel tick request can still need its full 5s websocket window.
-      // Waiting only another 1.8s made healthy same-feed quote/spread responses
-      // lose a timing race and falsely closed the execution gate.
-      if (!livePrice) {
-        const derivHistory = /^deriv_ws:/i.test(String(history?._meta?.source || ""));
-        livePrice = await promiseWithTimeout(livePricePromise, derivHistory ? 5500 : 1800, null);
-      }
-    } else {
-      history = await getHistoryForSymbol(selectedPair, livePrice, historyOptions);
-    }
-    // Never merge an external quote with Deriv candles as though they were one
-    // synchronized feed. If Deriv OHLC wins but its quote is still pending, use
-    // the last completed Deriv close for the read; order validation stays closed.
-    if (independentOhlcMode && /^deriv_ws:/i.test(String(history?._meta?.source || ""))
-      && livePrice?.source !== "deriv_ws") {
-      livePrice = null;
-    }
+      historyBudgetMs: deepAnalysis ? 11000 : 3500,
+    });
     const technicalSnapshot = buildTechnicalSnapshot(selectedPair, history, livePrice, {
       timeframe: selectedTimeframe,
       strategy: body.strategy || "Scalping",
-      requireExactTimeframe: smcMode || priceActionResearchMode
-        || (/^price\s*action$/i.test(String(body.style || "Price Action")) && isScalpingStrategy(body.strategy || "Scalping")),
     });
-    // Keep the tested PA candidate engine visible beside the prudent market
-    // read. It is a separate research panel: its levels are never copied into
-    // the executable plan and it cannot turn a missing trigger into a trade.
-    let priceActionAnalysis = chartlessPriceActionMode
-      ? buildPriceActionResearchSnapshot({ pair: selectedPair, timeframe: selectedTimeframe, history, livePrice, technicalSnapshot })
+    let priceActionAnalysis = priceActionResearchMode
+      ? buildPriceActionResearchSnapshot({ pair: selectedPair, timeframe: selectedTimeframe, history, livePrice })
       : null;
     const smcPlan = smcMode ? smcTimeframePlan(selectedTimeframe, body.strategy || "Scalping") : null;
     const requestedTimeframes = uniqueList([
@@ -6093,7 +6020,6 @@ async function runKronosAnalysis({ body, images, req, user }) {
         includeHistory: smcMode,
         requireExactTimeframe: smcMode,
         requireOpen: smcMode,
-        allowHistoricalWithoutLive: independentOhlcMode,
         preferDeriv: isScalpingStrategy(body.strategy || "Scalping"),
         historyBudgetMs: images.length ? 7000 : 9000,
       })
@@ -6136,24 +6062,7 @@ async function runKronosAnalysis({ body, images, req, user }) {
         events: [],
         headlines: [],
       };
-    let calibrationOutcomes = [];
-    if (!databaseKnownUnavailable()) {
-      const calibrationResult = await promiseWithTimeout(
-        loadCalibrationOutcomes().then(
-          (value) => ({ value }),
-          (error) => ({ error }),
-        ),
-        1200,
-        { timedOut: true },
-      );
-      if (calibrationResult?.timedOut || calibrationResult?.error) {
-        markAnalysisStorageUnavailable(calibrationResult.error?.message || "analysis calibration lookup timed out");
-      } else {
-        calibrationOutcomes = Array.isArray(calibrationResult?.value) ? calibrationResult.value : [];
-        markAnalysisStorageAvailable();
-      }
-    }
-    const calibration = calibrationFor({ outcomes: calibrationOutcomes }, body);
+    const calibration = calibrationFor({ outcomes: await loadCalibrationOutcomes() }, body);
     const quickApiSetup = !deepAnalysis && !images.length && Number.isFinite(Number(livePrice?.price)) && isUsableLivePrice(livePrice);
     const deepAssistedSetup = deepAnalysis && !images.length && Number.isFinite(Number(livePrice?.price)) && isUsableLivePrice(livePrice)
       && newsContext?.calendarStatus === "ok" && !newsContext?.activeRisk && technicalSnapshot?.valid;
@@ -6225,11 +6134,7 @@ SCORE_CONFIANCE et STYLE_EFFICACITE sont des indices internes de cohérence sur 
       ? buildSmcOnlyAnswer(smcAnalysis)
       : priceActionResearchMode
       ? buildPriceActionResearchText({ pair: selectedPair, timeframe: selectedTimeframe, priceActionAnalysis, technicalSnapshot })
-      // In rapid mode the default chartless Price Action scalp path used to
-      // return a hardcoded no-signal answer, even with valid live OHLC. Give it
-      // the same bounded AI evaluation as the other chartless styles; the normal
-      // validation and deterministic no-signal fallback remain in force.
-      : !deepAnalysis && !images.length && !chartlessPriceActionMode
+      : !deepAnalysis && !images.length
       ? buildDeterministicAnalysisText({
         pair: selectedPair,
         timeframe: selectedTimeframe,
@@ -6239,26 +6144,8 @@ SCORE_CONFIANCE et STYLE_EFFICACITE sont des indices internes de cohérence sur 
         risk: body.risk,
         capital: body.capital,
         technicalSnapshot,
-        priceActionAnalysis,
         newsContext,
         multiTimeframe,
-      })
-      : !deepAnalysis && !images.length && chartlessPriceActionMode
-      // Restore the pre-research rapid chartless read. The response still labels
-      // these levels indicative and keeps the current execution-readiness status.
-      ? buildDeterministicAnalysisText({
-        pair: selectedPair,
-        timeframe: selectedTimeframe,
-        style: body.style || "Price Action",
-        strategy: body.strategy || "Scalping",
-        livePrice,
-        risk: body.risk,
-        capital: body.capital,
-        technicalSnapshot,
-        priceActionAnalysis,
-        newsContext,
-        multiTimeframe,
-        allowIndicativeScalpPlan: true,
       })
       : apiOnlySetup
       ? buildApiOnlyAnalysisText({
@@ -6269,7 +6156,6 @@ SCORE_CONFIANCE et STYLE_EFFICACITE sont des indices internes de cohérence sur 
         risk: body.risk,
         livePrice,
         technicalSnapshot,
-        priceActionAnalysis,
         newsContext,
         multiTimeframe,
       })
@@ -6281,7 +6167,6 @@ SCORE_CONFIANCE et STYLE_EFFICACITE sont des indices internes de cohérence sur 
           strategy: body.strategy || "Scalping",
           livePrice,
           technicalSnapshot,
-          priceActionAnalysis,
           newsContext,
           multiTimeframe,
           reason: apiOnlyBlockReason,
@@ -6301,7 +6186,6 @@ SCORE_CONFIANCE et STYLE_EFFICACITE sont des indices internes de cohérence sur 
         risk: body.risk,
         capital: body.capital,
         technicalSnapshot,
-        priceActionAnalysis,
         newsContext,
         multiTimeframe,
       });
@@ -6316,17 +6200,10 @@ SCORE_CONFIANCE et STYLE_EFFICACITE sont des indices internes de cohérence sur 
         risk: body.risk,
         livePrice,
         technicalSnapshot,
-        priceActionAnalysis,
         newsContext,
         multiTimeframe,
       });
     }
-    // The deterministic price snapshot (SMA/RSI + trend) is context, not a
-    // Price Action trigger. Preserve the completed analysis and keep execution
-    // checks separate from the chartless OHLC read.
-    // Keep a completed OHLC/AI analysis separate from broker execution readiness.
-    // Missing Deriv quote/spread is surfaced to the user, not used to erase the
-    // market read or its validated indicative levels.
     const visionConsensus = await visionConsensusPromise;
     const deterministicCheck = await crossCheckPromise;
     // Reported live: a real user kept getting entries visibly far from the price they
@@ -6339,13 +6216,10 @@ SCORE_CONFIANCE et STYLE_EFFICACITE sont des indices internes de cohérence sur 
     // matters -- falls back to the original price if the refetch itself fails, rather
     // than losing an otherwise-valid analysis to a transient provider hiccup on this
     // last step.
-    const shouldRefreshPrice = !independentOhlcMode && !priceActionResearchMode && (images.length > 0 || deepAnalysis);
-    const refreshedPrice = shouldRefreshPrice ? await getAnalysisPrice(selectedPair).catch(() => null) : null;
+    const refreshedPrice = await getAnalysisPrice(selectedPair).catch(() => null);
     if (refreshedPrice && Number.isFinite(Number(refreshedPrice.price))) livePrice = refreshedPrice;
-    if (chartlessPriceActionMode) {
-      priceActionAnalysis = buildPriceActionResearchSnapshot({ pair: selectedPair, timeframe: selectedTimeframe, history, livePrice });
-    }
     if (priceActionResearchMode) {
+      priceActionAnalysis = buildPriceActionResearchSnapshot({ pair: selectedPair, timeframe: selectedTimeframe, history, livePrice });
       answer = buildPriceActionResearchText({ pair: selectedPair, timeframe: selectedTimeframe, priceActionAnalysis, technicalSnapshot });
     }
     const result = normalizeAnalysis(answer, { ...body, pair: selectedPair, timeframe: selectedTimeframe, analysisDepth }, {
@@ -6364,7 +6238,7 @@ SCORE_CONFIANCE et STYLE_EFFICACITE sont des indices internes de cohérence sur 
       priceActionAnalysis,
     });
     if (!result.educationalOnly) {
-      await persistAnalysisBestEffort(result, body, {
+      await recordLearningAnalysis(result, body, {
         livePrice,
         imageQuality,
         calibration,
@@ -6581,45 +6455,28 @@ function derivSymbolRecordForPair(records, pair) {
 }
 
 async function fetchDerivAnalysisPrice(pair) {
-  if (!pair) return null;
-  try {
-    const records = PA_FORWARD_STANDALONE ? [] : await derivActiveSymbols();
-    const symbol = derivSymbolForPair(records, pair);
-    if (!symbol) {
-      recordProviderHealth("deriv_ws_quote", false, "symbol_unavailable");
-      return null;
-    }
-    const [response] = await derivWebSocketBatch([{ ticks: symbol }], 5000);
-    const tick = response?.tick;
-    const price = Number(tick?.quote);
-    const epoch = Number(tick?.epoch);
-    if (!Number.isFinite(price) || !Number.isFinite(epoch)) {
-      recordProviderHealth("deriv_ws_quote", false, "tick_price_or_time_missing");
-      return null;
-    }
-    const bid = tick?.bid == null ? NaN : Number(tick.bid);
-    const ask = tick?.ask == null ? NaN : Number(tick.ask);
-    const validBidAsk = Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask >= bid;
-    const ageMs = Math.max(0, Date.now() - epoch * 1000);
-    recordProviderHealth("deriv_ws_quote", true);
-    // Deriv's documented tick contract requires quote/epoch/symbol, while bid/ask
-    // are not guaranteed. Track spread availability separately so a missing optional
-    // field is visible in /api/health instead of looking like an unexplained PA veto.
-    recordProviderHealth("deriv_ws_spread", validBidAsk, validBidAsk ? null : "bid_ask_not_returned");
-    return pricePayload(pair, {
-      price,
-      ...(validBidAsk ? { bid, ask, spread: ask - bid } : {}),
-      change: 0,
-      asOf: new Date(epoch * 1000).toISOString(),
-      derivSymbol: symbol,
-    }, "deriv_ws", null, {
-      stale: ageMs > 90_000,
-      reliability: ageMs <= 30_000 ? 99 : ageMs <= 90_000 ? 85 : 35,
-    });
-  } catch (error) {
-    recordProviderHealth("deriv_ws_quote", false, safeHistoryError(error));
-    throw error;
-  }
+  const records = PA_FORWARD_STANDALONE ? [] : await derivActiveSymbols();
+  const symbol = derivSymbolForPair(records, pair);
+  if (!symbol) return null;
+  const [response] = await derivWebSocketBatch([{ ticks: symbol }], 5000);
+  const tick = response?.tick;
+  const price = Number(tick?.quote);
+  const epoch = Number(tick?.epoch);
+  if (!Number.isFinite(price) || !Number.isFinite(epoch)) return null;
+  const bid = tick?.bid == null ? NaN : Number(tick.bid);
+  const ask = tick?.ask == null ? NaN : Number(tick.ask);
+  const validBidAsk = Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask >= bid;
+  const ageMs = Math.max(0, Date.now() - epoch * 1000);
+  return pricePayload(pair, {
+    price,
+    ...(validBidAsk ? { bid, ask, spread: ask - bid } : {}),
+    change: 0,
+    asOf: new Date(epoch * 1000).toISOString(),
+    derivSymbol: symbol,
+  }, "deriv_ws", null, {
+    stale: ageMs > 90_000,
+    reliability: ageMs <= 30_000 ? 99 : ageMs <= 90_000 ? 85 : 35,
+  });
 }
 
 async function fetchDerivAnalysisHistory(pair, timeframe, timeoutMs = 6000) {
@@ -6636,11 +6493,6 @@ async function fetchDerivAnalysisHistory(pair, timeframe, timeoutMs = 6000) {
     count: derivHistoryCount(normalizedTimeframe),
     style: "candles",
     granularity,
-    // Deriv can return an empty candle array when `latest` falls inside a
-    // closed session, even though the previous session has usable history.
-    // This documented flag moves the requested interval back to the last
-    // available market data instead of treating a weekend/holiday as no data.
-    adjust_start_time: 1,
   }], timeoutMs);
   const nowSeconds = Math.floor(Date.now() / 1000);
   const candles = Array.isArray(response?.candles) ? response.candles : [];
@@ -7084,121 +6936,30 @@ async function loadHistories(prices, usableKey, options = {}) {
   return histories;
 }
 
-const HISTORY_CANDLE_LIMIT = 240;
-const HISTORY_CACHE_MAX_BARS = 240;
-
-function safeHistoryError(error) {
-  return String(error?.message || error || "provider_error")
-    .replace(/https?:\/\/\S+/gi, "provider_url")
-    .replace(/([?&](?:apikey|api_key|token|key)=)[^&\s]+/gi, "$1[redacted]")
-    .slice(0, 100);
-}
-
 async function getHistoryForSymbol(symbol, price = null, options = {}) {
-  const startedAt = Date.now();
-  const budget = Number.isFinite(Number(options.historyBudgetMs)) ? Number(options.historyBudgetMs) : 12000;
-  const diagnostics = {
-    timeframe: normalizeTimeframe(options.timeframe) || null,
-    exactTimeframe: options.requireExactTimeframe === true,
-    budgetMs: Math.max(2500, Math.min(12000, budget)),
-    cache: false,
-    attempts: [],
-    errors: [],
-  };
-  // The budget covers the whole fetch path, including Deriv symbol discovery.
-  // Previously the fallback deadline started only after Deriv finished, so a
-  // cold websocket lookup plus a full series of vendor timeouts could keep the
-  // chartless analysis request open far beyond its advertised history budget.
-  const deadline = startedAt + diagnostics.budgetMs;
-  const finish = (history, status = null) => {
-    const bars = Array.isArray(history) ? history : [];
-    if (!bars._meta) tagHistory(bars, bars.length ? "historique" : "aucun historique", true, null, options.timeframe || null);
-    bars._meta.diagnostics = {
-      ...diagnostics,
-      status: status || (bars.length >= 30 ? "ok" : bars.length ? "historique_insuffisant" : "aucune_bougie_reçue"),
-      elapsedMs: Date.now() - startedAt,
-      bars: bars.length,
-    };
-    return bars;
-  };
-  const cacheFallback = memoryCache.marketDocument || { prices: {}, histories: {}, historyVariants: {} };
-  let cache;
-  try {
-    cache = await promiseWithTimeout(loadMarketCache(), 700, null);
-    if (!cache) {
-      diagnostics.errors.push("cache_lecture_trop_lente_utilisation_cache_memoire");
-      cache = cacheFallback;
-    }
-  } catch (error) {
-    diagnostics.errors.push(`cache:${safeHistoryError(error)}`);
-    cache = cacheFallback;
-  }
+  const cache = await loadMarketCache();
   const cached = cachedHistory(symbol, cache, options);
   const cachedHasOpen = !options.requireOpen || cached.every((bar) => Number.isFinite(Number(bar.open)));
   const preferredIntervals = historyIntervals(symbol, options);
-  let fallbackHistory = cached.length >= 30 && cachedHasOpen ? cached : [];
-  // Chartless history and quote requests run concurrently, so the quote may not
-  // be available yet. Completed Deriv candles still support a read-only analysis;
-  // executable setups are separately gated on a trustworthy live quote.
-  const derivQuoteConfirmed = price?.source === "deriv_ws" && price.open && isUsableLivePrice(price);
-  const canReadHistoricalDeriv = options.allowHistoricalWithoutLive === true;
-  if (options.preferDeriv && (derivQuoteConfirmed || canReadHistoricalDeriv)) {
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) {
-      diagnostics.errors.push("budget_historique_atteint_avant_deriv");
-    } else try {
-      const budgetExpired = Symbol("history_budget_expired");
-      const derivPromise = fetchDerivAnalysisHistory(
-        symbol,
-        options.timeframe,
-        Math.max(2500, Math.min(10000, remainingMs)),
-      );
-      const derivBars = await promiseWithTimeout(derivPromise, remainingMs, budgetExpired);
-      if (derivBars === budgetExpired) {
-        diagnostics.attempts.push({ provider: "deriv_ws", interval: options.timeframe || null, result: "budget_timeout" });
-        diagnostics.errors.push("deriv_ws:budget_historique_atteint");
-        recordProviderHealth("deriv_ws_history", false, "history_budget_timeout");
-      } else {
-        const derivCompatible = derivBars.length >= 30
-          && (!options.requireOpen || derivBars.every((bar) => Number.isFinite(Number(bar.open))))
-          && isHistoryCompatible(derivBars, options);
-        if (derivCompatible && !derivBars._meta?.stale) {
-          try {
-            await saveMarketCache(historyCacheUpdate(cache, { [symbol]: derivBars }, options));
-          } catch (error) {
-            logOnce("history-cache-write", safeHistoryError(error));
-          }
-          recordProviderHealth("deriv_ws_history", true);
-          return finish(derivBars, "deriv_live");
-        }
-        if (derivCompatible && derivBars._meta?.stale && canReadHistoricalDeriv) {
-          // Preserve the broker's last completed session for a chartless market
-          // read. Its stale metadata remains attached, so the PA/SMC and order
-          // gates cannot treat this context as a current setup. Keep it as the
-          // last-resort fallback while trying fresh, exact-interval providers.
-          fallbackHistory = derivBars;
-          diagnostics.attempts.push({ provider: "deriv_ws", interval: options.timeframe || null, result: "stale_context_only", bars: derivBars.length });
-          recordProviderHealth("deriv_ws_history", false, "stale_context_only");
-        } else {
-          diagnostics.attempts.push({ provider: "deriv_ws", interval: options.timeframe || null, result: derivBars.length >= 30 ? "incompatible" : "insufficient_bars" });
-          recordProviderHealth("deriv_ws_history", false, derivBars.length >= 30 ? "stale_or_incompatible" : `insufficient_bars:${derivBars.length}`);
-        }
+  const budget = Number.isFinite(Number(options.historyBudgetMs)) ? Number(options.historyBudgetMs) : 12000;
+  const deadline = Date.now() + Math.max(2500, Math.min(12000, budget));
+  if (options.preferDeriv && price?.source === "deriv_ws" && price.open && isUsableLivePrice(price)) {
+    try {
+      const derivBars = await fetchDerivAnalysisHistory(symbol, options.timeframe, Math.max(2500, Math.min(10000, budget)));
+      if (derivBars.length >= 30 && (!options.requireOpen || derivBars.every((bar) => Number.isFinite(Number(bar.open))))
+        && !derivBars._meta?.stale && isHistoryCompatible(derivBars, options)) {
+        await saveMarketCache(historyCacheUpdate(cache, { [symbol]: derivBars }, options));
+        recordProviderHealth("deriv_ws_history", true);
+        return derivBars;
       }
     } catch (error) {
-      const reason = safeHistoryError(error);
-      diagnostics.attempts.push({ provider: "deriv_ws", interval: options.timeframe || null, result: "error" });
-      diagnostics.errors.push(`deriv_ws:${reason}`);
-      recordProviderHealth("deriv_ws_history", false, reason);
+      recordProviderHealth("deriv_ws_history", false, error.message);
     }
   }
-  if (cached.length >= 30 && cachedHasOpen && !cached._meta?.stale && isHistoryCompatible(cached, options)) {
-    diagnostics.cache = true;
-    return finish(cached, "cache_frais");
-  }
-  if ((!price?.open || !isUsableLivePrice(price)) && options.allowHistoricalWithoutLive !== true) {
-    diagnostics.errors.push("prix_live_requis_pour_demander_l_historique");
-    return finish(cachedHasOpen ? cached : [], "prix_live_requis");
-  }
+  if (cached.length >= 30 && cachedHasOpen && !cached._meta?.stale && isHistoryCompatible(cached, options)) return cached;
+  if (!price?.open || !isUsableLivePrice(price)) return cachedHasOpen ? cached : [];
+  const errors = [];
+  let fallbackHistory = cached.length >= 30 && cachedHasOpen ? cached : [];
   const attempts = [
     ["binance", fetchBinanceHistory],
     ["massive", fetchMassiveHistory],
@@ -7208,74 +6969,51 @@ async function getHistoryForSymbol(symbol, price = null, options = {}) {
   ];
   for (const [source, loader] of attempts) {
     for (const interval of preferredIntervals) {
-      const remainingMs = deadline - Date.now();
-      if (remainingMs <= 0) {
-        diagnostics.errors.push("budget_historique_atteint");
-        return finish(fallbackHistory, "budget_atteint");
+      if (Date.now() > deadline) {
+        errors.push("history_budget_exceeded");
+        return fallbackHistory;
       }
       try {
-        const budgetExpired = Symbol("history_budget_expired");
-        const bars = await promiseWithTimeout(loader(symbol, interval), remainingMs, budgetExpired);
-        if (bars === budgetExpired) {
-          diagnostics.attempts.push({ provider: source, interval, result: "budget_timeout" });
-          diagnostics.errors.push(`${source}:${interval}:budget_historique_atteint`);
-          return finish(fallbackHistory, "budget_atteint");
-        }
+        const bars = await loader(symbol, interval);
         if (bars.length >= 30) {
           if (options.requireOpen && !bars.every((bar) => Number.isFinite(Number(bar.open)))) {
-            diagnostics.attempts.push({ provider: source, interval, result: "open_missing" });
+            errors.push(`${source}_${interval}:open_missing`);
             continue;
           }
           tagHistory(bars, `${source}:${interval}`, false, null, options.timeframe || null);
           if (isHistoryCompatible(bars, options)) {
-            diagnostics.attempts.push({ provider: source, interval, result: "ok", bars: bars.length });
-            // The OHLC result remains usable even if persistence is unavailable.
-            try {
-              await saveMarketCache(historyCacheUpdate(cache, { [symbol]: bars }, options));
-            } catch (error) {
-              logOnce("history-cache-write", safeHistoryError(error));
-            }
+            // Keep the fresh timeframe in memory immediately, but let the normal
+            // persistence throttle batch writes to Neon. A scalp evaluates six
+            // horizons and must never turn a cache refresh into six database writes.
+            await saveMarketCache(historyCacheUpdate(cache, { [symbol]: bars }, options));
             recordProviderHealth(`${source}_history_single`, true);
-            return finish(bars, "frais");
+            return bars;
           }
-          if (!fallbackHistory.length || (fallbackHistory._meta?.stale && !isHistoryCompatible(fallbackHistory, options))) fallbackHistory = bars;
-          diagnostics.attempts.push({ provider: source, interval, result: "timeframe_incompatible", bars: bars.length });
+          if (!fallbackHistory.length || fallbackHistory._meta?.stale) fallbackHistory = bars;
+          errors.push(`${source}_${interval}:not_timeframe_compatible`);
           continue;
         }
-        diagnostics.attempts.push({ provider: source, interval, result: bars.length ? "insufficient_bars" : "no_bars" });
+        if (bars.length) errors.push(`${source}_${interval}:insufficient_bars`);
       } catch (error) {
-        const reason = safeHistoryError(error);
-        diagnostics.attempts.push({ provider: source, interval, result: "error" });
-        diagnostics.errors.push(`${source}:${interval}:${reason}`);
+        errors.push(`${source}_${interval}:${error.message}`);
       }
     }
   }
-  if (Date.now() < deadline && options.requireExactTimeframe !== true) {
+  if (Date.now() <= deadline && options.requireExactTimeframe !== true) {
     try {
-      const budgetExpired = Symbol("history_budget_expired");
-      const bars = await promiseWithTimeout(fetchDukascopyHistory(symbol), deadline - Date.now(), budgetExpired);
-      if (bars === budgetExpired) {
-        diagnostics.attempts.push({ provider: "dukascopy", interval: "1day", result: "budget_timeout" });
-        diagnostics.errors.push("dukascopy:budget_historique_atteint");
-        return finish(fallbackHistory, "budget_atteint");
-      }
+      const bars = await fetchDukascopyHistory(symbol);
       if (bars.length >= 30) {
         tagHistory(bars, "dukascopy:daily", true, null, options.timeframe || null);
-        diagnostics.attempts.push({ provider: "dukascopy", interval: "1day", result: "indicative_daily_fallback", bars: bars.length });
         recordProviderHealth("dukascopy_history_single", true);
-        return finish(bars, "historique_quotidien_indicatif");
+        return bars;
       }
-      diagnostics.attempts.push({ provider: "dukascopy", interval: "1day", result: "insufficient_bars" });
+      errors.push("dukascopy:insufficient_bars");
     } catch (error) {
-      diagnostics.errors.push(`dukascopy:${safeHistoryError(error)}`);
+      errors.push(`dukascopy:${error.message}`);
     }
   }
-  const errorSummary = diagnostics.errors.join(" | ") || "no_history";
-  recordProviderHealth("history_single", false, errorSummary);
-  const fallbackStatus = /^(?:cache:)*deriv_ws:/i.test(String(fallbackHistory?._meta?.source || ""))
-    ? "deriv_contexte_perime"
-    : fallbackHistory.length ? "cache_perime" : "aucune_source_disponible";
-  return finish(fallbackHistory, fallbackStatus);
+  recordProviderHealth("history_single", false, errors.join(" | ") || "no_history");
+  return fallbackHistory;
 }
 
 async function buildMultiTimeframeContext(symbol, livePrice, options = {}) {
@@ -7287,7 +7025,6 @@ async function buildMultiTimeframeContext(symbol, livePrice, options = {}) {
       preferDeriv: options.preferDeriv === true,
       requireExactTimeframe: options.requireExactTimeframe === true,
       requireOpen: options.requireOpen === true,
-      allowHistoricalWithoutLive: options.allowHistoricalWithoutLive === true,
       historyBudgetMs: options.historyBudgetMs || 4500,
     });
     const snapshot = buildTechnicalSnapshot(symbol, history, livePrice, {
@@ -7406,7 +7143,7 @@ async function fetchTwelveDataHistory(symbol, interval) {
     const api = new URL("https://api.twelvedata.com/time_series");
     api.searchParams.set("symbol", symbol);
     api.searchParams.set("interval", interval);
-    api.searchParams.set("outputsize", String(HISTORY_CANDLE_LIMIT));
+    api.searchParams.set("outputsize", "80");
     api.searchParams.set("apikey", key);
     const data = await fetchJson(api);
     if (data.status === "error" || data.code) throw new Error(data.message || data.code || "api_error");
@@ -7438,7 +7175,7 @@ async function fetchBinanceHistory(symbol, interval) {
   const api = new URL("https://api.binance.com/api/v3/klines");
   api.searchParams.set("symbol", binanceSymbol);
   api.searchParams.set("interval", binanceInterval);
-  api.searchParams.set("limit", String(HISTORY_CANDLE_LIMIT));
+  api.searchParams.set("limit", "80");
   const data = await fetchJson(api);
   if (!Array.isArray(data)) throw new Error("invalid_history");
   return data.map((bar) => ({
@@ -7473,7 +7210,7 @@ async function fetchMassiveHistory(symbol, interval) {
       low: Number(bar.l),
       volume: Number(bar.v),
       datetime: bar.t ? new Date(bar.t).toISOString() : null,
-    })).filter((bar) => Number.isFinite(bar.close) && Number.isFinite(bar.high) && Number.isFinite(bar.low)).slice(-HISTORY_CANDLE_LIMIT);
+    })).filter((bar) => Number.isFinite(bar.close) && Number.isFinite(bar.high) && Number.isFinite(bar.low)).slice(-80);
   });
 }
 
@@ -7494,7 +7231,7 @@ async function fetchStooqHistory(symbol, interval) {
     datetime: `${row.Date || row.date || ""} ${row.Time || row.time || ""}`.trim(),
   })).filter((bar) => Number.isFinite(bar.close) && Number.isFinite(bar.high) && Number.isFinite(bar.low));
   if (!bars.length) throw new Error("invalid_history");
-  return bars.slice(-HISTORY_CANDLE_LIMIT);
+  return bars.slice(-80);
 }
 
 async function fetchYahooHistory(symbol, interval) {
@@ -7513,7 +7250,7 @@ async function fetchYahooHistory(symbol, interval) {
     datetime: new Date(ts * 1000).toISOString(),
   })).filter((bar) => Number.isFinite(bar.close) && Number.isFinite(bar.high) && Number.isFinite(bar.low));
   if (!bars.length) throw new Error("invalid_history");
-  return bars.slice(-HISTORY_CANDLE_LIMIT);
+  return bars.slice(-80);
 }
 
 async function fetchDukascopyHistory(symbol) {
@@ -7532,7 +7269,7 @@ async function fetchDukascopyHistory(symbol) {
     datetime: row.Date || row.date,
   })).filter((bar) => Number.isFinite(bar.close) && Number.isFinite(bar.high) && Number.isFinite(bar.low));
   if (!bars.length) throw new Error("invalid_history");
-  return bars.slice(-HISTORY_CANDLE_LIMIT);
+  return bars.slice(-80);
 }
 
 function historyIntervals(symbol, options = {}) {
@@ -9062,11 +8799,10 @@ async function fetchText(url, timeoutMs = 2200) {
 }
 
 function promiseWithTimeout(promise, timeoutMs, fallbackValue = null) {
-  let timer;
-  const timeout = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(fallbackValue), timeoutMs);
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  return Promise.race([
+    promise,
+    new Promise((resolve) => setTimeout(() => resolve(fallbackValue), timeoutMs)),
+  ]);
 }
 
 function parseCsv(text) {
@@ -9315,10 +9051,7 @@ STYLE_EFFICACITE:Price Action=45`;
 }
 
 function isUnproductiveAnalysis(answer = "") {
-  const text = String(answer || "");
-  const decision = String(text.match(/(?:signal détecté|décision(?: d'exécution)?)\s*:\s*([^\r\n]+)/i)?.[1] || "").trim();
-  if (decision) return /^(?:aucun signal|pas de signal|signal non validé|setup non validé|attendre|ne pas entrer)\b/i.test(decision);
-  return /^\s*(?:aucun signal|pas de signal|setup non confirmé)\b/im.test(text);
+  return /aucun signal|pas de signal|setup non confirm|signal non valid|niveaux? non exploit|entrée non exploit|entree non exploit|impossible de proposer|ne pas entrer/i.test(String(answer || ""));
 }
 
 function shouldUseApiOnlySetup({ livePrice, technicalSnapshot, newsContext, multiTimeframe = [] }) {
@@ -9363,295 +9096,33 @@ function apiOnlyNoSignalReason({ livePrice, technicalSnapshot, newsContext, mult
   return "Confluence insuffisante pour proposer un plan sans screenshot.";
 }
 
-function buildPriceActionScalpNoSignalText({ pair = "EUR/USD", timeframe = "M5", livePrice, technicalSnapshot = {}, priceActionAnalysis = null, newsContext = {}, multiTimeframe = [], reason }) {
-  const outlook = buildPriceActionMarketOutlook({ pair, timeframe, livePrice, technicalSnapshot });
-  const mtf = analyzeMultiTimeframeConsensus(multiTimeframe);
-  const candidate = Array.isArray(priceActionAnalysis?.candidates) ? priceActionAnalysis.candidates[0] : null;
-  const candidateDirection = candidate?.directionLabel || (candidate?.direction === 1 ? "ACHAT" : candidate?.direction === -1 ? "VENTE" : "");
-  const candidateLine = candidate && [candidate.entry, candidate.stop, candidate.tp1, candidate.tp2].every((value) => value != null && Number.isFinite(Number(value)))
-    ? `- Candidat OHLC de recherche (${candidate.setup === "break_retest" ? "cassure + retest" : "rejet confirmé"}) : ${candidateDirection}; entrée théorique ${formatLevel(candidate.entry, pair)}, invalidation ${formatLevel(candidate.stop, pair)}, TP1 ${formatLevel(candidate.tp1, pair)}, TP2 ${formatLevel(candidate.tp2, pair)}.`
-    : "- Candidat OHLC de recherche : aucun niveau d'entrée complet détecté.";
-  const candidateCostLine = candidate
-    ? candidate.costStatus === "spread_confirmed"
-      ? `- Coûts du candidat : spread mesuré (${candidate.costR != null && Number.isFinite(Number(candidate.costR)) ? `${Number(candidate.costR).toFixed(3)}R` : "R indisponible"}), commission non confirmée; candidat non validé pour exécution.`
-      : "- Coûts du candidat : bid/ask non confirmé; niveaux de recherche non copiables."
-    : "";
-  const quoteUsable = isUsableLivePrice(livePrice);
-  const observedPrice = quoteUsable ? livePrice?.price : technicalSnapshot.last;
+function buildPriceActionScalpNoSignalText({ pair = "EUR/USD", timeframe = "M5", livePrice, technicalSnapshot = {}, reason }) {
+  const rawTrend = String(technicalSnapshot.trend || "").toLowerCase();
+  const bias = /hauss/.test(rawTrend) ? "haussier provisoire"
+    : /baiss/.test(rawTrend) ? "baissier provisoire"
+      : /neutre|range/.test(rawTrend) ? "neutre / range"
+        : "indéterminé";
   const support = technicalSnapshot.support == null ? NaN : Number(technicalSnapshot.support);
   const resistance = technicalSnapshot.resistance == null ? NaN : Number(technicalSnapshot.resistance);
-  const newsLine = newsContext?.enabled
-    ? newsContext.activeRisk ? "risque macro actif détecté" : newsContext.summary || "contexte consulté, aucun risque rouge confirmé"
-    : "contexte macro non inclus dans cette analyse";
+  const forecast = /hauss/.test(rawTrend)
+    ? "Scénario à surveiller: poursuite acheteuse seulement après clôture au-dessus d'une résistance puis retest tenu; une clôture sous le support invalide ce biais."
+    : /baiss/.test(rawTrend)
+      ? "Scénario à surveiller: poursuite vendeuse seulement après clôture sous un support puis retest rejeté; une clôture au-dessus de la résistance invalide ce biais."
+      : "Scénario à surveiller: pas de direction privilégiée; attends une clôture hors du range puis un retest confirmé avant de choisir un sens.";
   return `PRICE ACTION SCALPING — ${pair} ${timeframe}
-- ${quoteUsable ? "Prix en direct" : "Derniere cloture OHLC"} : ${formatLevel(observedPrice, pair)}${quoteUsable ? "" : ` (${livePrice?.source || "cotation live indisponible"})`}
+- Prix en direct : ${formatLevel(livePrice?.price, pair)}
 - Synthese technique : ${technicalSnapshot.text || "donnees de bougie insuffisantes"}
-- Bornes OHLC du lookback : ${Number.isFinite(support) ? formatLevel(support, pair) : "indisponible"} / ${Number.isFinite(resistance) ? formatLevel(resistance, pair) : "indisponible"}
-- Swings proches confirmés : support ${technicalSnapshot.priceActionRead?.nearestSupport ?? "indisponible"}; résistance ${technicalSnapshot.priceActionRead?.nearestResistance ?? "indisponible"}
-- Lecture du marché : ${outlook.bias} — ${outlook.primaryScenario}
-- Déclencheur à attendre : ${outlook.trigger}
-- Invalidation du scénario : ${outlook.invalidation}
-- Bougies OHLC : ${outlook.candle}; ${outlook.structure}; ${outlook.liquidity}; ${outlook.imbalance}.
-- Multi-timeframe : ${mtf.summary}.
-- News / macro : ${newsLine}.
-- Données : ${outlook.dataNote}
-- Décision d'exécution : ${candidate ? `CANDIDAT ${candidateDirection} DÉTECTÉ — ${reason}` : `AUCUN DÉCLENCHEUR VALIDÉ — ${reason}`}
-${candidateLine}
-${candidateCostLine}
+- Support / resistance API : ${Number.isFinite(support) ? formatLevel(support, pair) : "indisponible"} / ${Number.isFinite(resistance) ? formatLevel(resistance, pair) : "indisponible"}
+- Biais technique API : ${bias}; il décrit le contexte calculé, pas une probabilité de hausse/baisse.
+- Prévision conditionnelle : ${forecast}
+- Signal détecté : AUCUN SIGNAL — ${reason}
 - Zone de référence : support ${Number.isFinite(support) ? formatLevel(support, pair) : "indisponible"}; résistance ${Number.isFinite(resistance) ? formatLevel(resistance, pair) : "indisponible"}.
 - A attendre : clôture confirmée puis retest/reprise, ou rejet confirmé sur support/résistance identifiable.
-- Ces niveaux candidats sont des repères de recherche issus des bougies clôturées; ils ne sont pas validés pour exécution et restent non copiables.
-Cette lecture distingue un candidat structurel d'un ordre validé. Elle ne donne aucune probabilité de gain; le taux historique Kronos, s'il existe, est affiché séparément avec son échantillon.
+- Entree, stop et objectifs : aucun niveau emis avant confirmation de ce declencheur.
+Le repli automatique ne lit pas les motifs de bougie sur une capture et ne transforme pas un biais ou une variation de prix en signal de scalping.
 SCORE_CONFIANCE:45
 TECHNIQUE_UTILISEE:Price Action
 STYLE_EFFICACITE:Price Action=45`;
-}
-
-function chartlessPriceActionScalpReason(technicalSnapshot = {}, priceActionAnalysis = null) {
-  const continuousBars = technicalSnapshot.continuousBars == null
-    ? Number(technicalSnapshot.bars) || 0
-    : Number(technicalSnapshot.continuousBars) || 0;
-  const candidate = Array.isArray(priceActionAnalysis?.candidates) ? priceActionAnalysis.candidates[0] : null;
-  const candidateHistoryReady = Number(technicalSnapshot.bars) >= 30
-    && technicalSnapshot.historyFresh === true
-    && technicalSnapshot.timeframeCompatible !== false
-    && technicalSnapshot.historyIntegrityConfirmed !== false
-    && continuousBars >= 30;
-  if (candidate && candidateHistoryReady) {
-    const setup = candidate.setup === "break_retest" ? "cassure + retest" : "rejet confirmÃ©";
-    const costState = candidate.costStatus === "spread_confirmed"
-      ? "spread mesurÃ©, commission non confirmÃ©e"
-      : "spread non confirmÃ©";
-    return `Configuration ${setup} ${candidate.directionLabel || (candidate.direction === 1 ? "ACHAT" : "VENTE")} dÃ©tectÃ©e sur la derniÃ¨re bougie clÃ´ture; candidat et niveaux visibles dans le panneau Price Action (${costState}), sans validation de rentabilitÃ© ni ordre copiable.`;
-  }
-  if (technicalSnapshot.historyIntegrityConfirmed === false) {
-    return "L'historique OHLC récent contient des bougies invalides ou des horodatages contradictoires; les observations restent visibles, mais aucun biais scalp n'est confirmé.";
-  }
-  if (continuousBars < 30) {
-    return `Historique interrompu : ${continuousBars} bougies consécutives seulement; au moins 30 sont requises pour le contexte scalp.`;
-  }
-  const historyReady = Number(technicalSnapshot.bars) >= 30
-    && technicalSnapshot.historyFresh === true
-    && technicalSnapshot.timeframeCompatible !== false;
-  if (!historyReady) {
-    return "Historique OHLC insuffisant, périmé ou non aligné : la lecture reste partielle et aucun biais confirmé n'est publié.";
-  }
-  return "Historique OHLC exploitable, mais confluence et déclencheur d'entrée non confirmés. Le biais peut rester neutre ou contradictoire. Le détecteur cassure/retest reste en recherche et n'a pas démontré d'avantage robuste après coûts. Aucun ordre copiable n'est déduit du seul contexte.";
-}
-
-function buildPriceActionMarketOutlook({ pair = "EUR/USD", timeframe = "M5", livePrice, technicalSnapshot = {} } = {}) {
-  const bars = Math.max(0, Number(technicalSnapshot.bars) || 0);
-  const read = technicalSnapshot.priceActionRead || {};
-  const trend = String(technicalSnapshot.trend || "").toLowerCase();
-  const structure = String(read.swingStructure || "");
-  const broaderStructure = String(read.broadSwingStructure || "");
-  const trendBias = /hauss/.test(trend) ? 1 : /baiss/.test(trend) ? -1 : 0;
-  const structureBias = /structure haussi[eè]re|hh\/hl/i.test(structure) ? 1
-    : /structure baissi[eè]re|lh\/ll/i.test(structure) ? -1 : 0;
-  const enoughBars = bars >= 30;
-  const requiredStructureBars = priceActionMinimumStructureBars(timeframe);
-  const continuousBars = technicalSnapshot.continuousBars != null && Number.isFinite(Number(technicalSnapshot.continuousBars))
-    ? Number(technicalSnapshot.continuousBars) : bars;
-  const integrityConfirmed = technicalSnapshot.historyIntegrityConfirmed !== false;
-  const continuityReady = continuousBars >= 30;
-  const structureReady = bars >= requiredStructureBars
-    && continuousBars >= requiredStructureBars
-    && integrityConfirmed;
-  const historyFresh = typeof technicalSnapshot.historyFresh === "boolean"
-    ? technicalSnapshot.historyFresh
-    : !technicalSnapshot.stale && technicalSnapshot.timeframeCompatible !== false;
-  const fresh = historyFresh && technicalSnapshot.timeframeCompatible !== false;
-  const quoteUsable = isUsableLivePrice(livePrice);
-  const price = Number(quoteUsable ? livePrice?.price : technicalSnapshot.last);
-  const rangeSupport = technicalSnapshot.support == null ? NaN : Number(technicalSnapshot.support);
-  const rangeResistance = technicalSnapshot.resistance == null ? NaN : Number(technicalSnapshot.resistance);
-  const localSupport = read.nearestSupport == null ? NaN : Number(read.nearestSupport);
-  const localResistance = read.nearestResistance == null ? NaN : Number(read.nearestResistance);
-  const support = Number.isFinite(localSupport) ? localSupport : rangeSupport;
-  const resistance = Number.isFinite(localResistance) ? localResistance : rangeResistance;
-  const rangeZonesUsable = Number.isFinite(rangeSupport) && Number.isFinite(rangeResistance) && rangeResistance > rangeSupport;
-  const zonesUsable = Number.isFinite(support) && Number.isFinite(resistance) && resistance > support;
-  let bias = "Neutre / structure non concluante";
-  if (!enoughBars) bias = "Lecture partielle — historique insuffisant";
-  else if (!fresh) bias = "Lecture indicative — source ou timeframe non confirmé";
-  else if (!integrityConfirmed) bias = "OHLC à vérifier — bougie invalide ou doublon contradictoire";
-  else if (!continuityReady) bias = `Historique discontinu — ${continuousBars}/30 bougies consécutives ${timeframe}`;
-  else if (!structureReady) {
-    const provisionalLabel = structureBias > 0 ? "HH/HL suggèrent une orientation haussière provisoire"
-      : structureBias < 0 ? "LH/LL suggèrent une orientation baissière provisoire"
-        : "aucune orientation HH/HL ou LH/LL ne ressort";
-    bias = `Structure partielle — ${continuousBars}/${requiredStructureBars} bougies consécutives ${timeframe} requises · ${provisionalLabel}`;
-  }
-  else if (structureBias) {
-    const structureLabel = structureBias > 0 ? "Structure HH/HL haussière" : "Structure LH/LL baissière";
-    const momentumLabel = trendBias === structureBias ? "momentum SMA/RSI concordant"
-      : trendBias ? "momentum SMA/RSI divergent" : "momentum SMA/RSI neutre";
-    bias = `${structureLabel} · ${momentumLabel}`;
-  } else if (trendBias) {
-    bias = `Momentum SMA/RSI ${trendBias > 0 ? "haussier" : "baissier"} · swings non confirmés, biais Price Action indéterminé`;
-  }
-
-  // Price Action structure sets the provisional context. SMA/RSI is shown as
-  // a separate confluence check and may lower confidence, but cannot erase a
-  // confirmed HH/HL or LH/LL read. Neither state creates a trade signal.
-  // A shorter clean run may describe a provisional swing direction. The status
-  // and order gates still require the full timeframe sample before confirmation.
-  const direction = enoughBars && fresh && integrityConfirmed && continuityReady ? structureBias : 0;
-  let primaryScenario = "Les swings ne donnent pas de direction confirmée. Surveiller les derniers niveaux locaux et attendre une clôture qui établit une nouvelle structure.";
-  let trigger = zonesUsable
-    ? `clôture ${formatLevel(resistance, pair)} au-dessus ou ${formatLevel(support, pair)} en dessous, puis retest confirmé de la borne cassée`
-    : "attendre des bougies fraîches et des niveaux de structure mesurables";
-  let invalidation = "pas de biais directionnel à invalider tant qu'une cassure confirmée n'a pas eu lieu";
-  if (!enoughBars || !fresh || !integrityConfirmed || !continuityReady || !structureReady) {
-    primaryScenario = !enoughBars
-      ? `Lecture partielle : ${bars} bougie(s) reçue(s); 30 bougies clôturées minimum sont requises pour calculer les repères OHLC.`
-      : !fresh
-        ? "Prévision suspendue : l'historique est périmé ou ne correspond pas au timeframe choisi."
-        : !integrityConfirmed
-          ? "Lecture suspendue pour le biais : au moins une bougie OHLC récente est invalide ou un même horodatage contient des valeurs contradictoires. Les autres observations restent visibles."
-          : !continuityReady
-            ? `Lecture partielle : ${bars} bougies valides au total, mais seulement ${continuousBars} consécutives. Il en faut 30 à la suite pour lire le contexte scalp.`
-            : `Lecture des swings partielle : ${continuousBars}/${requiredStructureBars} bougies consécutives ${timeframe} disponibles. ${structureBias > 0
-              ? "Les pivots suggèrent HH/HL et une orientation haussière provisoire; elle n'est pas confirmée. "
-              : structureBias < 0
-                ? "Les pivots suggèrent LH/LL et une orientation baissière provisoire; elle n'est pas confirmée. "
-                : "Les pivots ne donnent pas encore d'orientation provisoire nette. "}Aucun ordre n'est déduit de cet échantillon incomplet.`;
-    trigger = !enoughBars
-      ? "attendre au moins 30 bougies clôturées sur l'unité choisie pour afficher le contexte OHLC"
-      : !fresh
-        ? "attendre un historique frais et aligné avant d'évaluer les swings"
-        : !integrityConfirmed
-          ? "écarter ou recharger les bougies invalides/contradictoires avant de confirmer une structure"
-          : !continuityReady
-            ? `attendre 30 bougies consécutives ${timeframe} sans coupure pour lire le contexte scalp`
-            : `attendre ${requiredStructureBars} bougies consécutives ${timeframe} avant de confirmer une structure scalp`;
-    invalidation = "indisponible tant que les données ne sont pas validées";
-  } else if (direction > 0) {
-    primaryScenario = `Les swings HH/HL donnent un contexte haussier provisoire${trendBias === -1 ? ", mais le filtre SMA/RSI diverge" : trendBias === 1 ? ", avec le filtre SMA/RSI dans le même sens" : ", sans confirmation du filtre SMA/RSI"}. Ce contexte ne constitue pas une entrée.`;
-    trigger = zonesUsable
-      ? `attendre soit un rejet haussier clôturé du support swing ${formatLevel(support, pair)}, soit une clôture au-dessus de ${formatLevel(resistance, pair)} suivie d'un retest tenu`
-      : "attendre un rejet haussier clôturé d'un creux confirmé ou une cassure suivie d'un retest tenu";
-    invalidation = Number.isFinite(support)
-      ? `clôture sous le dernier support swing de référence ${formatLevel(support, pair)}`
-      : "clôture sous le dernier creux confirmé";
-  } else if (direction < 0) {
-    primaryScenario = `Les swings LH/LL donnent un contexte baissier provisoire${trendBias === 1 ? ", mais le filtre SMA/RSI diverge" : trendBias === -1 ? ", avec le filtre SMA/RSI dans le même sens" : ", sans confirmation du filtre SMA/RSI"}. Ce contexte ne constitue pas une entrée.`;
-    trigger = zonesUsable
-      ? `attendre soit un rejet baissier clôturé de la résistance swing ${formatLevel(resistance, pair)}, soit une clôture sous ${formatLevel(support, pair)} suivie d'un retest rejeté`
-      : "attendre un rejet baissier clôturé d'un sommet confirmé ou une cassure suivie d'un retest rejeté";
-    invalidation = Number.isFinite(resistance)
-      ? `clôture au-dessus de la dernière résistance swing de référence ${formatLevel(resistance, pair)}`
-      : "clôture au-dessus du dernier sommet confirmé";
-  } else if (trendBias) {
-    primaryScenario = `Le momentum SMA/RSI penche ${trendBias > 0 ? "à la hausse" : "à la baisse"}, mais les swings ne confirment pas la structure Price Action. Le biais reste indéterminé jusqu'à la formation de HH/HL ou LH/LL.`;
-    trigger = zonesUsable
-      ? `observer la réaction clôturée aux swings proches ${formatLevel(support, pair)}–${formatLevel(resistance, pair)}; attendre une structure confirmée avant de privilégier un sens`
-      : "attendre des swings confirmés avant de privilégier un sens";
-    invalidation = "aucun biais Price Action confirmé à invalider";
-  }
-
-  let priceLocation = fresh ? "indisponible" : "Position indisponible : historique périmé ou timeframe non confirmé";
-  let rangePosition = null;
-  if (fresh && rangeZonesUsable && Number.isFinite(price)) {
-    rangePosition = Math.max(0, Math.min(100, (price - rangeSupport) / (rangeResistance - rangeSupport) * 100));
-    priceLocation = `${rangePosition.toFixed(0)} % de la fourchette OHLC ${formatLevel(rangeSupport, pair)}–${formatLevel(rangeResistance, pair)}; repère de contexte, pas une zone d'ordre`;
-    if (zonesUsable) priceLocation += ` · swings proches ${formatLevel(support, pair)}–${formatLevel(resistance, pair)}`;
-    if (!quoteUsable) priceLocation += " · calcul sur la dernière clôture, pas sur un prix live";
-  }
-  const atr = Number(technicalSnapshot.atr);
-  const rangeWidth = zonesUsable ? resistance - support : NaN;
-  const proximity = Number.isFinite(atr) && atr > 0
-    ? Number.isFinite(rangeWidth) && rangeWidth > 0
-      ? Math.min(atr * 0.25, rangeWidth * 0.2)
-      : atr * 0.25
-    : Number.isFinite(rangeWidth) && rangeWidth > 0 ? rangeWidth * 0.04 : NaN;
-  const nearSupport = zonesUsable && Number.isFinite(price) && Number.isFinite(proximity) && Math.abs(price - support) <= proximity;
-  const nearResistance = zonesUsable && Number.isFinite(price) && Number.isFinite(proximity) && Math.abs(resistance - price) <= proximity;
-  const marketState = !fresh
-    ? "Position actuelle non calculée : historique périmé ou timeframe non confirmé"
-    : !zonesUsable || !Number.isFinite(price)
-    ? "Position dans la structure indisponible"
-    : price > resistance + (Number.isFinite(proximity) ? proximity : 0)
-      ? "Prix au-dessus de la résistance calculée; attendre une clôture puis un retest tenu"
-      : price < support - (Number.isFinite(proximity) ? proximity : 0)
-        ? "Prix sous le support calculé; attendre une clôture puis un retest rejeté"
-        : nearSupport
-      ? "Prix proche du support calculé; réaction à confirmer à la clôture"
-      : nearResistance
-        ? "Prix proche de la résistance calculée; rejet ou cassure à confirmer à la clôture"
-        : "Prix entre les bornes calculées; marché au milieu de la structure, patience préférable";
-  const displayedMarketState = fresh && !quoteUsable
-    ? `Dernière clôture OHLC seulement : ${marketState.charAt(0).toLowerCase()}${marketState.slice(1)}`
-    : marketState;
-  let bullishScenario = "Scénario haussier suspendu: historique frais et niveaux mesurables requis.";
-  let bearishScenario = "Scénario baissier suspendu: historique frais et niveaux mesurables requis.";
-  // A gap invalidates a continuous scalp bias, not every useful observation in
-  // the sample. Keep conditional support/resistance scenarios visible when the
-  // total OHLC set is large, fresh, and internally coherent; the partial-sample
-  // note remains explicit and the directional/order gates still require continuity.
-  const scenariosUsable = enoughBars && fresh && integrityConfirmed && zonesUsable;
-  const partialStructureNote = structureReady
-    ? ""
-    : `Échantillon partiel ${continuousBars}/${requiredStructureBars} bougies continues : aucun biais scalp n'est confirmé. `;
-  if (scenariosUsable) {
-    if (nearSupport) {
-      bullishScenario = `${partialStructureNote}Hypothèse haussière seulement si une bougie clôturée rejette ${formatLevel(support, pair)} puis reprend le niveau; une mèche seule ne confirme rien.`;
-      bearishScenario = `${partialStructureNote}Hypothèse baissière si une clôture passe sous ${formatLevel(support, pair)} puis échoue à le reprendre au retest; une clôture de reprise invalide cette lecture.`;
-    } else if (nearResistance) {
-      bullishScenario = `${partialStructureNote}Hypothèse haussière si une clôture passe au-dessus de ${formatLevel(resistance, pair)} puis tient le retest; un simple dépassement par mèche ne suffit pas.`;
-      bearishScenario = `${partialStructureNote}Hypothèse baissière seulement si une bougie clôturée rejette ${formatLevel(resistance, pair)} et clôture de nouveau sous le niveau.`;
-    } else {
-      bullishScenario = `${partialStructureNote}Hypothèse haussière uniquement après clôture au-dessus de ${formatLevel(resistance, pair)} puis retest tenu.`;
-      bearishScenario = `${partialStructureNote}Hypothèse baissière uniquement après clôture sous ${formatLevel(support, pair)} puis retest rejeté.`;
-    }
-  }
-  const source = String(technicalSnapshot.source || "source inconnue");
-  const dataNote = `${bars} bougies ${timeframe} · ${continuousBars} consécutives · ${source}${fresh ? " · historique clôturé récent" : " · fraîcheur OHLC non confirmée"}${!integrityConfirmed ? " · intégrité OHLC à vérifier" : ""}${technicalSnapshot.timeframeCompatible === false ? " · timeframe non aligné" : ""}${quoteUsable ? " · cotation live utilisable" : " · cotation live indisponible, lecture basée sur la dernière clôture"}`;
-  return {
-    status: !enoughBars ? "insufficient_history" : !fresh ? "indicative_data" : !integrityConfirmed ? "incoherent_data" : !continuityReady ? "insufficient_continuity" : !structureReady ? "insufficient_structure" : "context_only",
-    pair,
-    timeframe,
-    bars,
-    continuousBars,
-    integrityConfirmed,
-    historyQuality: technicalSnapshot.historyQuality || null,
-    requiredStructureBars,
-    structureReady,
-    dataFresh: fresh,
-    liveQuoteUsable: quoteUsable,
-    bias,
-    primaryScenario,
-    trigger,
-    invalidation,
-    priceLocation,
-    marketState: displayedMarketState,
-    bullishScenario,
-    bearishScenario,
-    rangePosition,
-    support: zonesUsable ? formatLevel(support, pair) : null,
-    resistance: zonesUsable ? formatLevel(resistance, pair) : null,
-    supportSource: Number.isFinite(localSupport) ? "swing confirmé proche" : "borne OHLC du lookback",
-    resistanceSource: Number.isFinite(localResistance) ? "swing confirmé proche" : "borne OHLC du lookback",
-    supportBarsAgo: Number.isFinite(localSupport) ? Number(read.nearestSupportBarsAgo) : null,
-    resistanceBarsAgo: Number.isFinite(localResistance) ? Number(read.nearestResistanceBarsAgo) : null,
-    rangeSupport: rangeZonesUsable ? formatLevel(rangeSupport, pair) : null,
-    rangeResistance: rangeZonesUsable ? formatLevel(rangeResistance, pair) : null,
-    candle: String(read.candle || "motif de bougie non disponible"),
-    structure: structureReady
-      ? structure || "swings confirmés insuffisants"
-      : enoughBars && fresh && integrityConfirmed && continuityReady
-        ? `${structure || "swings confirmés insuffisants"} · orientation provisoire (${continuousBars}/${requiredStructureBars} bougies)`
-        : structure || "swings confirmés insuffisants",
-    broaderStructure: broaderStructure || "structure étendue non disponible",
-    liquidity: String(read.sweep || "balayage non mesurable"),
-    imbalance: read.imbalance
-      ? `${read.imbalance.direction || "direction inconnue"} ${formatLevel(read.imbalance.low, pair)}–${formatLevel(read.imbalance.high, pair)}`
-      : "aucune imbalance détectée sur les 3 dernières bougies",
-    dataNote,
-    levelsNote: quoteUsable
-      ? "Entrée, SL et TP ne sont publiés qu'après confirmation d'un déclencheur et validation du spread. Aucun niveau n'est inventé ici."
-      : "Lecture du dernier OHLC seulement : sans cotation live/spread, aucun niveau d'ordre copiable n'est publié.",
-  };
 }
 
 function priceActionTickSize(pair) {
@@ -9662,22 +9133,13 @@ function priceActionTickSize(pair) {
   return null;
 }
 
-function priceActionResearchProvider(source = "") {
-  const match = String(source).trim().match(/^(?:cache:)*(deriv_ws|massive|twelve_data|yahoo|stooq):/i);
-  return match ? match[1].toLowerCase() : null;
-}
-
 function buildPriceActionResearchSnapshot({ pair, timeframe, history = [], livePrice = null }) {
   const source = String(history?._meta?.source || "inconnue");
-  const provider = priceActionResearchProvider(source);
   const base = {
     version: KRONOS_PRICE_ACTION_VERSION,
     pair,
     timeframe,
     source,
-    bars: 0,
-    continuousBars: 0,
-    stale: Boolean(history?._meta?.stale),
     researchOnly: true,
     actionable: false,
     candidates: [],
@@ -9693,134 +9155,42 @@ function buildPriceActionResearchSnapshot({ pair, timeframe, history = [], liveP
   if (!["M1", "M5", "M15"].includes(String(timeframe || "").toUpperCase())) {
     return unavailable("unsupported_timeframe", "Unité non backtestée", "La règle est en recherche sur M1, M5 et M15; ce timeframe n'a pas été évalué.");
   }
-  if (!provider || history?._meta?.stale || !isHistoryCompatible(history, { timeframe, requireExactTimeframe: true })) {
-    return unavailable("history_unconfirmed", "Historique OHLC exact indisponible", "Aucun candidat n'est calculé sans historique récent, horodaté et exact sur l'unité choisie, provenant d'une source reconnue.");
+  if (!/^deriv_ws:/i.test(source) || history?._meta?.stale || !isHistoryCompatible(history, { timeframe, requireExactTimeframe: true })) {
+    return unavailable("deriv_history_unconfirmed", "Historique Deriv exact indisponible", "Aucun candidat n'est calculé sans bougies Deriv récentes et alignées sur le timeframe sélectionné.");
   }
-  // Yahoo's XAU/USD mapping is GC=F (gold futures), not the selected spot/CFD
-  // instrument. Keep its chart read visible, but don't print mismatched price
-  // levels as even a research candidate.
-  if (pairKey === "XAUUSD" && provider === "yahoo") {
-    return unavailable("proxy_instrument", "Instrument proxy non concordant", "Yahoo fournit ici le future GC=F, pas le XAU/USD spot/CFD sélectionné; les niveaux seraient exprimés sur un autre instrument.");
-  }
-  const nowMs = Date.now();
-  const integrity = inspectClosedOhlcHistory(history, timeframe, nowMs);
-  const qualityWindowBars = Math.max(60, structureLookbackForTimeframe(timeframe), priceActionMinimumStructureBars(timeframe));
-  const cleanBars = integrity.bars.map((bar) => ({
-    open: bar.open,
-    high: bar.high,
-    low: bar.low,
-    close: bar.close,
-    volume: Number(bar.volume) || 0,
-    datetime: new Date(bar.startMs).toISOString(),
-    epoch: bar.startMs / 1000,
-  }));
-  // Providers and cached histories do not all preserve the same array order.
-  // Select the latest closed candles only after timestamp sorting and removal of
-  // partial candles; slicing the raw transport order can inspect an obsolete or
-  // future-dated segment while the full snapshot reads a different set.
-  const qualityWindow = inspectClosedOhlcHistory(cleanBars.slice(-qualityWindowBars), timeframe, nowMs);
-  base.bars = cleanBars.length;
-  base.continuousBars = qualityWindow.trailingConsecutiveBars;
-  const intervalMs = timeframeMinutes(timeframe) * 60_000;
-  const latestClosedAtMs = integrity.bars.length && Number.isFinite(intervalMs)
-    ? integrity.bars.at(-1).startMs + intervalMs
-    : Number.NaN;
-  const latestClosedAgeMs = Number.isFinite(latestClosedAtMs) ? Math.max(0, nowMs - latestClosedAtMs) : Number.POSITIVE_INFINITY;
-  const maxClosedAgeMs = Math.max(intervalMs * 3, 60_000);
-  base.lastClosedAt = Number.isFinite(latestClosedAtMs) ? new Date(latestClosedAtMs).toISOString() : null;
-  base.historyAgeMinutes = Number.isFinite(latestClosedAgeMs) ? Number((latestClosedAgeMs / 60_000).toFixed(1)) : null;
-  base.historyQuality = {
-    checkedBars: Math.min(history.length, qualityWindowBars),
-    validClosedBars: qualityWindow.bars.length,
-    invalidBars: integrity.invalidBars,
-    missingTimestamps: integrity.missingTimestamps,
-    duplicateBars: integrity.duplicateBars,
-    conflictingDuplicates: integrity.conflictingDuplicates,
-    gaps: qualityWindow.gaps,
-  };
-  if (integrity.invalidBars || integrity.conflictingDuplicates || !integrity.hasTimestamps) {
-    return unavailable("incoherent_ohlc", "Bougies OHLC à vérifier", "Aucun candidat de recherche n'est calculé : l'historique récent contient des OHLC invalides ou des valeurs contradictoires au même horodatage.");
-  }
-  if (latestClosedAgeMs > maxClosedAgeMs) {
-    return unavailable("stale_history", "Dernier OHLC trop ancien", `La dernière bougie clôturée date de ${base.historyAgeMinutes ?? "?"} min; limite pour ${timeframe} : ${(maxClosedAgeMs / 60_000).toFixed(1)} min.`);
-  }
-  const requiredCandidateBars = PRICE_ACTION_RULES.lookbackBars + 3;
-  if (qualityWindow.trailingConsecutiveBars < requiredCandidateBars) {
-    return unavailable("discontinuous_history", "Historique continu insuffisant", `La règle de recherche a besoin de ${requiredCandidateBars} bougies consécutives; la dernière séquence n'en contient que ${qualityWindow.trailingConsecutiveBars}.`);
-  }
-  const candidateBars = cleanBars.slice(-Math.min(60, qualityWindow.trailingConsecutiveBars));
   const bid = Number(livePrice?.bid);
   const ask = Number(livePrice?.ask);
-  const quoteConfirmed = livePrice?.source === "deriv_ws" && isUsableLivePrice(livePrice);
-  const directDerivHistory = /^deriv_ws:/i.test(source);
-  const cachedDerivHistory = /^(?:cache:)+deriv_ws:/i.test(source);
-  // A current quote cannot verify execution costs against an older cached
-  // candle series, even when both originated from Deriv.
-  const spreadConfirmed = directDerivHistory && quoteConfirmed
-    && bid > 0 && ask >= bid && Number.isFinite(ask - bid);
-  const spread = spreadConfirmed ? ask - bid : null;
-  const costMessage = spreadConfirmed
-    ? "Spread du tick Deriv mesuré; commission non confirmée."
-    : cachedDerivHistory
-      ? "Historique OHLC Deriv en cache : le spread actuel n'est pas synchronisé avec ces bougies; coût total et filtre de coût non validés."
-      : "Bid/ask Deriv indisponible : coût total et filtre de coût non validés.";
-  const result = analyzeLatestPriceActionScalp(candidateBars, {
+  if (livePrice?.source !== "deriv_ws" || !isUsableLivePrice(livePrice)
+    || !(bid > 0) || !(ask >= bid) || !Number.isFinite(ask - bid)) {
+    return unavailable("deriv_quote_unconfirmed", "Prix Deriv ou spread non confirmé", "Le moteur attend le prix bid/ask Deriv pour appliquer le filtre de coût; aucun candidat n'est publié sans ce contrôle.");
+  }
+  const result = analyzeLatestPriceActionScalp(history, {
     tickSize: priceActionTickSize(pair),
-    spread,
+    spread: ask - bid,
     commissionPctPerSide: 0,
     slippageTicksPerSide: 1,
     timeStopMinutes: PRICE_ACTION_RULES.defaultTimeStopMinutes,
-    // OHLC can identify a structural research scenario without a live quote.
-    // Missing spread must remain visibly unverified and may never pass the
-    // execution or cost-validation gates.
-    allowUnverifiedCosts: true,
   });
   const candidates = result.candidates.map((candidate) => ({
     ...candidate,
     directionLabel: candidate.direction === 1 ? "ACHAT" : "VENTE",
   }));
   const summary = candidates.length
-    ? `${candidates.length} configuration${candidates.length > 1 ? "s" : ""} candidate${candidates.length > 1 ? "s" : ""} détectée${candidates.length > 1 ? "s" : ""} à la dernière bougie clôturée. ${costMessage} Ce moteur n'a pas démontré d'avantage robuste; ces niveaux restent non exécutables.`
-    : `Aucun déclencheur confirmé sur la dernière bougie clôturée. Attendre une cassure puis un retest/reprise; le biais seul ne déclenche rien.${spreadConfirmed ? "" : ` ${costMessage}`}`;
-  return {
-    ...base,
-    ...result,
-    bars: cleanBars.length,
-    continuousBars: qualityWindow.trailingConsecutiveBars,
-    historyQuality: base.historyQuality,
-    pair,
-    timeframe,
-    source,
-    researchOnly: true,
-    actionable: false,
-    costValidation: {
-      status: spreadConfirmed ? "spread_confirmed_commission_unknown" : "spread_unverified",
-      message: costMessage,
-      spread: spreadConfirmed ? spread : null,
-      quoteAsOf: spreadConfirmed ? livePrice.asOf || null : null,
-      costFilterPassed: candidates.length
-        ? spreadConfirmed && candidates.every((candidate) => candidate.costStatus === "spread_confirmed")
-        : null,
-    },
-    candidates,
-    summary,
-  };
+    ? `${candidates.length} configuration(s) candidate détectée(s) à la dernière bougie clôturée. Ce moteur n'a pas démontré d'avantage robuste; ces niveaux restent non exécutables.`
+    : "Aucun déclencheur confirmé sur la dernière bougie clôturée. Attendre une cassure puis un retest/reprise; le biais seul ne déclenche rien.";
+  return { ...base, ...result, pair, timeframe, source, researchOnly: true, actionable: false, candidates, summary };
 }
 
 function buildPriceActionResearchText({ pair, timeframe, priceActionAnalysis = {}, technicalSnapshot = {} }) {
   const candidates = Array.isArray(priceActionAnalysis.candidates) ? priceActionAnalysis.candidates : [];
   const candidateLines = candidates.map((candidate) => {
     const setupLabel = candidate.setup === "break_retest" ? "Cassure + retest" : "Rejet confirmé";
-    const costNote = candidate.costStatus === "spread_unverified"
-      ? "coût total inconnu (spread non vérifié)"
-      : `coût estimé ${Number(candidate.costR).toFixed(3)}R, commission non incluse`;
-    return `- Candidat ${setupLabel}: ${candidate.directionLabel}; clôture signal ${formatLevel(candidate.entry, pair)}, invalidation ${formatLevel(candidate.stop, pair)}, TP théoriques ${formatLevel(candidate.tp1, pair)} / ${formatLevel(candidate.tp2, pair)}; ${costNote}.`;
+    return `- Candidat ${setupLabel}: ${candidate.directionLabel}; clôture signal ${formatLevel(candidate.entry, pair)}, invalidation ${formatLevel(candidate.stop, pair)}, TP théoriques ${formatLevel(candidate.tp1, pair)} / ${formatLevel(candidate.tp2, pair)}.`;
   });
   return `PRICE ACTION OHLC — ${pair} ${timeframe}
 - Moteur : ${priceActionAnalysis.version || KRONOS_PRICE_ACTION_VERSION}; source ${priceActionAnalysis.source || "indisponible"}; ${priceActionAnalysis.bars || 0} bougies clôturées.
 - Règle : ${priceActionAnalysis.rule || "cassure clôturée puis retest confirmé"}
 - Gestion simulée : ${priceActionAnalysis.exitRule || "50% à +1R, 50% à +1.6R, arrêt temporel 30 min"}
-- Contrôle des coûts : ${priceActionAnalysis.costValidation?.message || "non validé"}
 - Lecture OHLC : ${technicalSnapshot.priceActionRead?.summary || technicalSnapshot.text || "historique insuffisant"}
 - Statut : ${priceActionAnalysis.summary || priceActionAnalysis.statusLabel || "historique non validé"}
 ${candidateLines.length ? candidateLines.join("\n") : "- Niveau candidat : aucun."}
@@ -9830,19 +9200,7 @@ TECHNIQUE_UTILISEE:Price Action
 STYLE_EFFICACITE:Price Action=0`;
 }
 
-function buildApiOnlyNoSignalText({ pair = "EUR/USD", timeframe = "M5", style = "Price Action", strategy = "Scalping", livePrice, technicalSnapshot = {}, priceActionAnalysis = null, newsContext = {}, multiTimeframe = [], reason }) {
-  if (/^price\s*action$/i.test(String(style || "")) && isScalpingStrategy(strategy)) {
-    return buildPriceActionScalpNoSignalText({
-      pair,
-      timeframe,
-      livePrice,
-      technicalSnapshot,
-      priceActionAnalysis,
-      newsContext,
-      multiTimeframe,
-      reason: `${reason || "confluence insuffisante"} Un biais de tendance seul ne valide pas une entrée scalp.`,
-    });
-  }
+function buildApiOnlyNoSignalText({ pair = "EUR/USD", timeframe = "M5", style = "Price Action", strategy = "Scalping", livePrice, technicalSnapshot = {}, newsContext = {}, multiTimeframe = [], reason }) {
   const technique = style === "Mixte" ? "Price Action" : style;
   const mtf = analyzeMultiTimeframeConsensus(multiTimeframe);
   return `📸 LECTURE DES GRAPHIQUES :
@@ -9868,25 +9226,21 @@ TECHNIQUE_UTILISEE:${technique}
 STYLE_EFFICACITE:${technique}=45`;
 }
 
-function buildApiOnlyAnalysisText({ pair = "EUR/USD", timeframe = "M5", style = "Price Action", strategy = "Scalping", risk, livePrice, technicalSnapshot = {}, priceActionAnalysis = null, newsContext = {}, multiTimeframe = [] }) {
+function buildApiOnlyAnalysisText({ pair = "EUR/USD", timeframe = "M5", style = "Price Action", strategy = "Scalping", risk, livePrice, technicalSnapshot = {}, newsContext = {}, multiTimeframe = [] }) {
   const technique = style === "Mixte" ? "Price Action" : style;
-  const mtf = analyzeMultiTimeframeConsensus(multiTimeframe);
-  const rawTrend = /haussi|baissi/i.test(String(technicalSnapshot.trend || ""))
-    ? String(technicalSnapshot.trend)
-    : mtf.dominant;
-  const scalpPriceAction = /^price\s*action$/i.test(String(style || "")) && isScalpingStrategy(strategy);
-  if (scalpPriceAction) {
+  if (style === "Price Action" && isScalpingStrategy(strategy)) {
     return buildPriceActionScalpNoSignalText({
       pair,
       timeframe,
       livePrice,
       technicalSnapshot,
-      priceActionAnalysis,
-      newsContext,
-      multiTimeframe,
-      reason: chartlessPriceActionScalpReason(technicalSnapshot, priceActionAnalysis),
+      reason: "la tendance et les niveaux API ne confirment pas le setup sur les bougies.",
     });
   }
+  const mtf = analyzeMultiTimeframeConsensus(multiTimeframe);
+  const rawTrend = /haussi|baissi/i.test(String(technicalSnapshot.trend || ""))
+    ? String(technicalSnapshot.trend)
+    : mtf.dominant;
   const trend = /baissi/i.test(String(rawTrend || "")) ? "baissière" : "haussière";
   const direction = trend === "baissière" ? "VENTE" : "ACHAT";
   const live = Number(livePrice?.price);
@@ -9965,26 +9319,22 @@ function buildSmcOnlyAnswer(smc = null) {
     "STYLE_EFFICACITE:SMC=0",
   ].join("\n");
 }
-function buildDeterministicAnalysisText({ pair = "EUR/USD", timeframe = "M5", style = "Price Action", strategy = "Scalping", livePrice, risk, capital, technicalSnapshot = {}, priceActionAnalysis = null, newsContext = {}, multiTimeframe = [], allowIndicativeScalpPlan = false }) {
+function buildDeterministicAnalysisText({ pair = "EUR/USD", timeframe = "M5", style = "Price Action", strategy = "Scalping", livePrice, risk, capital, technicalSnapshot = {}, newsContext = {}, multiTimeframe = [] }) {
   const technique = style === "Mixte" ? "Price Action" : style;
-  const mtf = analyzeMultiTimeframeConsensus(multiTimeframe);
-  const scalpPriceAction = /^price\s*action$/i.test(String(style || "")) && isScalpingStrategy(strategy);
-  if (scalpPriceAction && !allowIndicativeScalpPlan) {
+  if (style === "Price Action" && isScalpingStrategy(strategy)) {
     return buildPriceActionScalpNoSignalText({
       pair,
       timeframe,
       livePrice,
       technicalSnapshot,
-      priceActionAnalysis,
-      newsContext,
-      multiTimeframe,
-      reason: chartlessPriceActionScalpReason(technicalSnapshot, priceActionAnalysis),
+      reason: "le repli deterministe ne confirme ni rejet ni cassure/retest avec les donnees de bougie.",
     });
   }
   const price = Number.isFinite(Number(livePrice?.price))
     ? Number(livePrice.price)
     : Number(fallbackPrices[pair]?.price) || 1;
   const snapshotDirection = trendDirection(technicalSnapshot.trend);
+  const mtf = analyzeMultiTimeframeConsensus(multiTimeframe);
   const mtfDirection = trendDirection(mtf.dominant);
   const direction = snapshotDirection || mtfDirection || (Number(livePrice?.change) < 0 ? "VENTE" : "ACHAT");
   const levels = buildAssistedLevels({
@@ -10074,12 +9424,6 @@ function timestampAgeSeconds(value, now = Date.now()) {
 function buildAnalysisSnapshot({ pair, timeframe, livePrice, history = [], technicalSnapshot = {}, multiTimeframe = [], newsContext = null }) {
   const historyMeta = history?._meta || {};
   const lastBar = Array.isArray(history) ? history.at(-1) : null;
-  const historyTimeframe = normalizeTimeframe(historyMeta.timeframe || timeframe || "M5");
-  const historyTimeframeMs = timeframeMinutes(historyTimeframe) * 60_000;
-  const lastBarOpenedAt = Date.parse(String(lastBar?.datetime || lastBar?.time || ""));
-  const lastBarClosedAt = Number.isFinite(lastBarOpenedAt) && Number.isFinite(historyTimeframeMs)
-    ? new Date(lastBarOpenedAt + historyTimeframeMs).toISOString()
-    : null;
   const liveAsOf = livePrice?.asOf || null;
   return {
     capturedAt: new Date().toISOString(),
@@ -10101,8 +9445,6 @@ function buildAnalysisSnapshot({ pair, timeframe, livePrice, history = [], techn
       bars: Array.isArray(history) ? history.length : 0,
       source: historyMeta.source || null,
       asOf: historyMeta.asOf || lastBar?.datetime || lastBar?.timestamp || lastBar?.time || null,
-      lastBarClosedAt,
-      lastBarAgeSeconds: timestampAgeSeconds(lastBarClosedAt),
       stale: Boolean(historyMeta.stale),
       timeframe: historyMeta.timeframe || timeframe || null,
     },
@@ -10150,12 +9492,6 @@ function structureLookbackForTimeframe(timeframe) {
   return ({ M1: 180, M5: 120, M15: 96, M30: 72, H1: 60, H4: 48, D1: 40, W1: 26, MN1: 24 })[normalizeTimeframe(timeframe)] || 60;
 }
 
-function priceActionMinimumStructureBars(timeframe) {
-  // Minimum sample for publishing a scalp structure bias; shorter histories
-  // still show their OHLC facts. M1/M5/M15 span roughly 2h/6h/12h.
-  return ({ M1: 120, M5: 72, M15: 48, M30: 36, H1: 30, H4: 24, D1: 20, W1: 12, MN1: 12 })[normalizeTimeframe(timeframe)] || 30;
-}
-
 function buildMarketChartPayload(pair, timeframe, history = [], technicalSnapshot = {}) {
   if (!Array.isArray(history) || !history.length) return null;
   const candles = history.slice(-80).flatMap((bar, index, rows) => {
@@ -10193,115 +9529,33 @@ function buildMarketChartPayload(pair, timeframe, history = [], technicalSnapsho
 }
 
 function buildTechnicalSnapshot(pair, history = [], livePrice = null, options = {}) {
-  const inputBars = Array.isArray(history) ? history : [];
-  const meta = history?._meta || {};
-  const nowMs = Date.now();
-  const timeframe = normalizeTimeframe(options.timeframe || meta.timeframe || "M5") || "M5";
-  const timeframeMs = timeframeMinutes(timeframe) * 60_000;
-  const exactTimeframeRequired = options.requireExactTimeframe === true;
-  const structureLookbackBars = structureLookbackForTimeframe(timeframe);
-  const requiredStructureBars = priceActionMinimumStructureBars(timeframe);
-  const qualityWindowBars = Math.max(structureLookbackBars, requiredStructureBars);
-  const fullIntegrity = exactTimeframeRequired
-    ? inspectClosedOhlcHistory(inputBars, timeframe, nowMs)
-    : null;
-  const rawBars = fullIntegrity
-    ? fullIntegrity.bars.map((bar) => ({
-      open: bar.open,
-      high: bar.high,
-      low: bar.low,
-      close: bar.close,
-      volume: Number(bar.volume) || 0,
-      datetime: new Date(bar.startMs).toISOString(),
-      epoch: bar.startMs / 1000,
-    }))
-    : inputBars.filter((bar) => {
-      const open = Number(bar.open);
-      const high = Number(bar.high);
-      const low = Number(bar.low);
-      const close = Number(bar.close);
-      return [open, high, low, close].every(Number.isFinite)
-        && high >= Math.max(open, close, low)
-        && low <= Math.min(open, close, high);
-    });
-  // `rawBars` comes from the shared validator, so it is chronologically sorted,
-  // deduplicated and closed. Measure the latest window from that canonical series
-  // instead of slicing provider order (which may be newest-first or mixed-cache).
-  const qualityWindow = exactTimeframeRequired
-    ? inspectClosedOhlcHistory(rawBars.slice(-qualityWindowBars), timeframe, nowMs)
-    : null;
-  const bars = rawBars.filter((bar) => {
-    const openedAt = Date.parse(String(bar.datetime || bar.time || ""));
-    if (!Number.isFinite(openedAt) || !Number.isFinite(timeframeMs)) return !exactTimeframeRequired;
-    return openedAt + timeframeMs <= nowMs;
-  });
+  const bars = Array.isArray(history) ? history.filter((bar) => Number.isFinite(Number(bar.close))) : [];
   const closes = bars.map((bar) => Number(bar.close));
   const live = Number(livePrice?.price);
-  const livePriceUsable = isUsableLivePrice(livePrice);
-  const last = livePriceUsable ? live : closes.at(-1);
+  const last = Number.isFinite(live) ? live : closes.at(-1);
+  const meta = history?._meta || {};
   const compatible = isHistoryCompatible(history, options);
-  const lastBar = bars.at(-1);
-  const lastBarTime = Date.parse(String(lastBar?.datetime || lastBar?.time || ""));
-  const lastClosedAgeMs = Number.isFinite(lastBarTime) && Number.isFinite(timeframeMs)
-    ? Math.max(0, nowMs - (lastBarTime + timeframeMs))
-    : Number.POSITIVE_INFINITY;
-  const lastCandleClosedAt = Number.isFinite(lastBarTime) && Number.isFinite(timeframeMs)
-    ? new Date(lastBarTime + timeframeMs).toISOString()
-    : null;
-  const historyAgeMinutes = Number.isFinite(lastClosedAgeMs)
-    ? Number((lastClosedAgeMs / 60_000).toFixed(1))
-    : null;
-  const historyQuality = qualityWindow ? {
-    checkedBars: Math.min(inputBars.length, qualityWindowBars),
-    validClosedBars: qualityWindow.bars.length,
-    invalidBars: fullIntegrity.invalidBars,
-    missingTimestamps: fullIntegrity.missingTimestamps,
-    duplicateBars: fullIntegrity.duplicateBars,
-    conflictingDuplicates: fullIntegrity.conflictingDuplicates,
-    gaps: qualityWindow.gaps,
-    continuousBars: qualityWindow.trailingConsecutiveBars,
-  } : null;
-  const historyIntegrityConfirmed = qualityWindow
-    ? fullIntegrity.invalidBars === 0
-      && fullIntegrity.conflictingDuplicates === 0
-      && fullIntegrity.hasTimestamps
-    : null;
-  const continuousBars = qualityWindow ? qualityWindow.trailingConsecutiveBars : null;
-  const historyDiagnostics = historyQuality
-    ? { ...(meta.diagnostics || {}), barQuality: historyQuality }
-    : meta.diagnostics || null;
-  const historyFresh = closes.length >= 30
-    && !meta.stale
-    && compatible
-    && Number.isFinite(lastClosedAgeMs)
-    && lastClosedAgeMs <= Math.max(timeframeMs * 3, 60_000);
   if (!Number.isFinite(last) || closes.length < 10) {
     return {
       pair,
       bars: closes.length,
       source: meta.source || livePrice?.source || "aucun historique",
       stale: Boolean(meta.stale || livePrice?.stale),
-      historyFresh: false,
-      historyAgeMinutes,
-      lastCandleClosedAt,
-      historyDiagnostics,
-      historyIntegrityConfirmed,
-      continuousBars,
-      historyQuality,
-      livePriceUsable,
       valid: false,
       marketRegime: "unknown",
-      text: "Historique OHLC insuffisant pour lire la structure Price Action; aucun biais ni niveau ne sera inventé.",
+      text: "Historique insuffisant: lecture visuelle prioritaire, aucun setup direct à forcer.",
     };
   }
   const sma10 = average(closes.slice(-10));
   const sma30 = closes.length >= 30 ? average(closes.slice(-30)) : NaN;
   const rsi = closes.length >= 15 ? calculateRsi(closes.slice(-100)) : NaN;
   const atr = average(bars.slice(-14).map((bar) => Math.max(0, Number(bar.high) - Number(bar.low)))) || last * 0.004;
+  const timeframe = normalizeTimeframe(options.timeframe || meta.timeframe || "M5") || "M5";
+  const structureLookbackBars = structureLookbackForTimeframe(timeframe);
   const recent = bars.slice(-structureLookbackBars);
   const support = Math.min(...recent.map((bar) => Number(bar.low)).filter(Number.isFinite));
   const resistance = Math.max(...recent.map((bar) => Number(bar.high)).filter(Number.isFinite));
-  const priceActionRead = summarizePriceActionBars(recent, pair, livePriceUsable ? live : last, continuousBars);
+  const priceActionRead = summarizePriceActionBars(recent, pair);
   const momentum = Number.isFinite(sma30) && sma30 > 0 ? ((sma10 - sma30) / sma30) * 100 : 0;
   const trend = !Number.isFinite(sma30)
     ? "neutre"
@@ -10339,14 +9593,6 @@ function buildTechnicalSnapshot(pair, history = [], livePrice = null, options = 
     bars: closes.length,
     source: meta.source || livePrice?.source || "historique",
     stale: Boolean(meta.stale || livePrice?.stale || !compatible),
-    historyFresh,
-    historyAgeMinutes,
-    lastCandleClosedAt,
-    historyDiagnostics,
-    historyIntegrityConfirmed,
-    continuousBars,
-    historyQuality,
-    livePriceUsable,
     timeframeCompatible: compatible,
     timeframe,
     valid,
@@ -10372,22 +9618,17 @@ function buildTechnicalSnapshot(pair, history = [], livePrice = null, options = 
       Number.isFinite(rsi) ? `RSI ${Math.round(rsi)}` : "RSI indisponible",
       `ATR ${formatLevel(atr, pair)}`,
       `structure calculÃ©e sur ${recent.length} bougies ${timeframe}`,
-      Number.isFinite(support) && Number.isFinite(resistance) ? `bornes OHLC du lookback ${formatLevel(support, pair)}–${formatLevel(resistance, pair)}` : "bornes OHLC insuffisantes",
-      Number.isFinite(priceActionRead.nearestSupport) || Number.isFinite(priceActionRead.nearestResistance)
-        ? `swings proches support ${priceActionRead.nearestSupport ?? "n/a"}, résistance ${priceActionRead.nearestResistance ?? "n/a"}`
-        : "swings proches non mesurables",
+      Number.isFinite(support) && Number.isFinite(resistance) ? `support ${formatLevel(support, pair)}, résistance ${formatLevel(resistance, pair)}` : "zones S/R insuffisantes",
       priceActionRead.summary,
       Number.isFinite(volumeRatio) ? `volume ${volumeRatio}x la moyenne 20 bougies` : "volume indisponible pour cette source",
       `confirmations ${confirmations}/6`,
-      historyQuality ? `OHLC contrôlés: ${historyQuality.validClosedBars}/${historyQuality.checkedBars} bougies valides; séquence continue ${historyQuality.continuousBars}; ${historyQuality.gaps} coupure(s); ${historyQuality.invalidBars} bougie(s) invalide(s), ${historyQuality.conflictingDuplicates} doublon(s) contradictoire(s)` : "contrôle temporel détaillé non requis pour ce profil",
       compatible ? "timeframe cohérent avec la stratégie" : "historique non aligné avec le timeframe demandé",
-      historyFresh ? "bougies clôturées récentes confirmées par leur horodatage" : "fraîcheur OHLC non confirmée",
-      livePriceUsable ? "cotation live exploitable" : "cotation live non fiable; dernier close OHLC utilisé",
+      meta.stale ? "historique indicatif/différé" : "historique frais ou cache récent",
     ].join("; "),
   };
 }
 
-function summarizePriceActionBars(bars, pair, referencePrice = null, contiguousBars = null) {
+function summarizePriceActionBars(bars, pair) {
   const usable = bars.filter((bar) => [bar.open, bar.high, bar.low, bar.close].every((value) => Number.isFinite(Number(value))))
     .map((bar) => ({ open: Number(bar.open), high: Number(bar.high), low: Number(bar.low), close: Number(bar.close) }));
   if (usable.length < 5) return { summary: "OHLC insuffisant pour les swings et les motifs de bougies." };
@@ -10403,52 +9644,24 @@ function summarizePriceActionBars(bars, pair, referencePrice = null, contiguousB
   const candleDirection = last.close > last.open ? "haussière" : last.close < last.open ? "baissière" : "doji";
   const candleText = `${candleDirection}, corps ${(body / range * 100).toFixed(0)}% de l'amplitude, mèches haute/basse ${(upperWick / range * 100).toFixed(0)}%/${(lowerWick / range * 100).toFixed(0)}%`;
 
-  const swingHighPoints = [];
-  const swingLowPoints = [];
+  const swingHighs = [];
+  const swingLows = [];
   for (let index = 2; index < usable.length - 2; index += 1) {
     const candidate = usable[index];
     const neighbours = [usable[index - 2], usable[index - 1], usable[index + 1], usable[index + 2]];
-    if (neighbours.every((bar) => candidate.high > bar.high)) {
-      swingHighPoints.push({ price: candidate.high, index });
-    }
-    if (neighbours.every((bar) => candidate.low < bar.low)) {
-      swingLowPoints.push({ price: candidate.low, index });
-    }
+    if (neighbours.every((bar) => candidate.high > bar.high)) swingHighs.push(candidate.high);
+    if (neighbours.every((bar) => candidate.low < bar.low)) swingLows.push(candidate.low);
   }
-  // Report nearby, confirmed fractal levels separately from the widest high/low
-  // of the lookback. A 60-bar local window gives M1/M5/M15 a usable tactical
-  // reference without pretending that the full lookback extreme is nearby.
-  const localWindowBars = contiguousBars != null && Number.isFinite(Number(contiguousBars))
-    ? Math.min(60, Math.max(0, Number(contiguousBars)))
-    : Math.min(60, usable.length);
-  const localStart = Math.max(0, usable.length - localWindowBars);
-  const localSwingHighs = swingHighPoints.filter((point) => point.index >= localStart);
-  const localSwingLows = swingLowPoints.filter((point) => point.index >= localStart);
-  const classifySwingStructure = (highPoints, lowPoints) => {
-    const highPair = highPoints.slice(-2).map((point) => point.price);
-    const lowPair = lowPoints.slice(-2).map((point) => point.price);
-    const higherHighs = highPair.length === 2 && highPair[1] > highPair[0];
-    const lowerHighs = highPair.length === 2 && highPair[1] < highPair[0];
-    const higherLows = lowPair.length === 2 && lowPair[1] > lowPair[0];
-    const lowerLows = lowPair.length === 2 && lowPair[1] < lowPair[0];
-    return higherHighs && higherLows ? "HH/HL confirmés (structure haussière)"
-      : lowerHighs && lowerLows ? "LH/LL confirmés (structure baissière)"
-        : highPair.length === 2 && lowPair.length === 2 ? "swings mixtes / range"
-          : "swings confirmés insuffisants";
-  };
-  const swingStructure = classifySwingStructure(localSwingHighs, localSwingLows);
-  const broadSwingStructure = classifySwingStructure(swingHighPoints, swingLowPoints);
-  const reference = Number.isFinite(Number(referencePrice)) && Number(referencePrice) > 0
-    ? Number(referencePrice) : last.close;
-  const nearestSupportPoint = swingLowPoints.reduce((nearest, point) =>
-    point.index >= localStart && point.price < reference && (!nearest || point.price > nearest.price) ? point : nearest, null);
-  const nearestResistancePoint = swingHighPoints.reduce((nearest, point) =>
-    point.index >= localStart && point.price > reference && (!nearest || point.price < nearest.price) ? point : nearest, null);
-  const nearestSupport = nearestSupportPoint ? Number(formatLevel(nearestSupportPoint.price, pair)) : null;
-  const nearestResistance = nearestResistancePoint ? Number(formatLevel(nearestResistancePoint.price, pair)) : null;
-  const nearbySwingText = nearestSupport != null || nearestResistance != null
-    ? `swings proches (${localWindowBars} bougies continues max): support ${nearestSupport ?? "n/a"}, résistance ${nearestResistance ?? "n/a"}`
-    : "aucun swing confirmé proche dans les 60 dernières bougies";
+  const highPair = swingHighs.slice(-2);
+  const lowPair = swingLows.slice(-2);
+  const higherHighs = highPair.length === 2 && highPair[1] > highPair[0];
+  const lowerHighs = highPair.length === 2 && highPair[1] < highPair[0];
+  const higherLows = lowPair.length === 2 && lowPair[1] > lowPair[0];
+  const lowerLows = lowPair.length === 2 && lowPair[1] < lowPair[0];
+  const swingStructure = higherHighs && higherLows ? "HH/HL confirmés (structure haussière)"
+    : lowerHighs && lowerLows ? "LH/LL confirmés (structure baissière)"
+      : highPair.length === 2 && lowPair.length === 2 ? "swings mixtes / range"
+        : "swings confirmés insuffisants";
 
   const priorHigh = Math.max(...prior.map((bar) => bar.high));
   const priorLow = Math.min(...prior.map((bar) => bar.low));
@@ -10468,11 +9681,6 @@ function summarizePriceActionBars(bars, pair, referencePrice = null, contiguousB
   return {
     candle: candleText,
     swingStructure,
-    broadSwingStructure,
-    nearestSupport,
-    nearestResistance,
-    nearestSupportBarsAgo: nearestSupportPoint ? usable.length - 1 - nearestSupportPoint.index : null,
-    nearestResistanceBarsAgo: nearestResistancePoint ? usable.length - 1 - nearestResistancePoint.index : null,
     sweep,
     displacementRatio: displacementRatio == null ? null : Number(displacementRatio.toFixed(2)),
     imbalance: imbalance ? {
@@ -10480,7 +9688,7 @@ function summarizePriceActionBars(bars, pair, referencePrice = null, contiguousB
       low: Number(formatLevel(imbalance.low, pair)),
       high: Number(formatLevel(imbalance.high, pair)),
     } : null,
-    summary: `OHLC: dernière bougie ${candleText}; structure locale ${localWindowBars} bougies continues ${swingStructure}; structure étendue ${broadSwingStructure}; ${nearbySwingText}; ${sweep}; ${displacement}; ${gapText}. Les pivots sont confirmés avec deux bougies à droite; repères algorithmiques, pas ordres automatiques.`,
+    summary: `OHLC: dernière bougie ${candleText}; ${swingStructure}; ${sweep}; ${displacement}; ${gapText}. Motifs algorithmiques à confirmer avec le flux du courtier.`,
   };
 }
 
@@ -10625,7 +9833,6 @@ function normalizeAnalysis(answer, body = {}, context = {}) {
     strategy: selectedStrategy,
     targetProfile,
     targetProfileLabel: targetProfileInfo.label,
-    analysisMode: body.analysisMode || "prudent",
     risk: selectedRisk,
     capital: body.capital || null,
     analysisDepth: body.analysisDepth || "Profonde",
@@ -10645,52 +9852,11 @@ function normalizeAnalysis(answer, body = {}, context = {}) {
     derivSpreadConfirmed: livePrice?.bid != null && livePrice?.ask != null
       && Number.isFinite(Number(livePrice.bid)) && Number.isFinite(Number(livePrice.ask))
       && Number(livePrice.bid) > 0 && Number(livePrice.ask) >= Number(livePrice.bid),
-    executionReadiness: strictPriceActionScalp && !hasChartImages && body.analysisMode !== "pa_research"
-      ? (() => {
-        const feedConfirmed = livePrice?.source === "deriv_ws"
-          && /^deriv_ws:/i.test(String(context.technicalSnapshot?.source || ""));
-        // Data quality and trading confluence are different states. `valid`
-        // also requires a directional trend; a fresh neutral market still has
-        // usable OHLC for its read, even though it has no confirmed setup.
-        const continuousBars = Number(context.technicalSnapshot?.continuousBars ?? context.technicalSnapshot?.bars) || 0;
-        const historyConfirmed = Boolean(Number(context.technicalSnapshot?.bars) >= 30
-          && context.technicalSnapshot?.historyFresh === true
-          && context.technicalSnapshot?.timeframeCompatible !== false
-          && context.technicalSnapshot?.historyIntegrityConfirmed !== false
-          && continuousBars >= 30);
-        const bidAskConfirmed = livePrice?.bid != null && livePrice?.ask != null
-          && Number.isFinite(Number(livePrice.bid)) && Number.isFinite(Number(livePrice.ask))
-          && Number(livePrice.bid) > 0 && Number(livePrice.ask) >= Number(livePrice.bid);
-        const blockers = [];
-        if (!historyConfirmed) blockers.push("historique OHLC insuffisant, périmé ou non aligné avec l'unité choisie");
-        if (!feedConfirmed) blockers.push("prix live et bougies Deriv non confirmés sur le même flux");
-        if (!bidAskConfirmed) blockers.push("bid/ask Deriv indisponible pour mesurer le spread");
-        if (historyConfirmed && feedConfirmed && bidAskConfirmed) blockers.push("aucune règle automatique de déclenchement n'est validée pour la production");
-        const researchCandidateDetected = Boolean(context.priceActionAnalysis?.candidates?.length);
-        return {
-          ready: false,
-          feedConfirmed,
-          historyConfirmed,
-          bidAskConfirmed,
-          researchCandidateDetected,
-          triggerConfirmed: researchCandidateDetected,
-          reason: blockers.join("; "),
-        };
-      })()
-      : null,
     liveUsable,
     imageQuality,
     calibration,
     chartContext,
     technicalSnapshot: context.technicalSnapshot || null,
-    marketOutlook: strictPriceActionScalp && !hasChartImages && body.analysisMode !== "pa_research"
-      ? buildPriceActionMarketOutlook({
-        pair: body.pair || "EUR/USD",
-        timeframe: body.timeframe || "M5",
-        livePrice,
-        technicalSnapshot: context.technicalSnapshot || {},
-      })
-      : null,
     smcAnalysis: context.smcAnalysis || null,
     priceActionAnalysis: context.priceActionAnalysis || null,
     marketChart: buildMarketChartPayload(body.pair || "EUR/USD", body.timeframe || "M5", context.history || [], context.technicalSnapshot || {}),
@@ -10712,9 +9878,6 @@ function normalizeAnalysis(answer, body = {}, context = {}) {
     sections: extractNarrativeSections(text),
     deterministicCrossCheck: context.deterministicCrossCheck || null,
   };
-  // Feed alignment and bid/ask are execution-quality checks, not prerequisites
-  // for returning the market analysis. Keep the answer intact and report missing
-  // broker data separately instead of replacing every plan with generic no-signal.
   const displayText = stripMachineTags(text);
   if (!normalized.scoreParsed) {
     return blockAnalysis(normalized, {
@@ -10727,24 +9890,15 @@ VALIDATION KRONOS: format de réponse IA non reconnu (SCORE_CONFIANCE manquant) 
       meta,
     });
   }
-  const declaredDecision = String(text.match(/(?:signal détecté|décision(?: d'exécution)?)\s*:\s*([^\r\n]+)/i)?.[1] || "").trim();
-  const explicitNoSignal = /^(?:aucun signal|pas de signal|signal non validé|setup non validé)\b/i.test(declaredDecision)
-    || /^\s*(?:aucun signal|pas de signal|setup non confirmé)\b/im.test(text);
-  const researchOnlyPaCandidate = strictPriceActionScalp
-    && !hasChartImages
-    && meta.priceActionAnalysis?.researchOnly === true
-    && Array.isArray(meta.priceActionAnalysis.candidates)
-    && meta.priceActionAnalysis.candidates.length > 0;
-  // The research-only PA candidate is informational and cannot veto a separate
-  // prudent analysis; only the answer's explicit no-signal decision blocks it.
+  const explicitNoSignal = /\baucun signal\b|pas de signal|signal non valid|setup non valid/i.test(text);
   if (explicitNoSignal) {
     return blockAnalysis(normalized, {
       score: Math.min(normalized.score, validation.score, 45),
       technique: normalized.technique === "Mixte" ? "Aucun style validé" : normalized.technique || validation.technique,
       explanation: `${displayText}
 
-VALIDATION KRONOS: ${researchOnlyPaCandidate ? "candidat expérimental conservé pour l'analyse, mais son moteur n'est pas validé pour émettre un ordre copiable." : "signal bloqué volontairement, car l'analyse n'a pas confirmé un setup exploitable."}`,
-      validation: { ...validation, valid: false, reason: researchOnlyPaCandidate ? "Candidat Price Action expérimental, non validé pour exécution." : "Aucun signal confirmé par Kronos." },
+VALIDATION KRONOS: signal bloqué volontairement, car l'analyse IA n'a pas confirmé un setup exploitable.`,
+      validation: { ...validation, valid: false, reason: "Aucun signal confirmé par Kronos." },
       meta,
     });
   }
@@ -10757,6 +9911,15 @@ VALIDATION KRONOS: ${researchOnlyPaCandidate ? "candidat expérimental conservé
 VALIDATION KRONOS: qualité image insuffisante (${imageQuality.reason}).`,
       validation: { ...validation, valid: false, reason: `Qualité image insuffisante: ${imageQuality.reason}` },
       meta,
+    });
+  }
+  if (strictPriceActionScalp && (!meta.derivFeedConfirmed || !meta.derivSpreadConfirmed)) {
+    return blockAnalysis(normalized, {
+      score: Math.min(normalized.score, validation.score, 35),
+      technique: validation.technique,
+      explanation: `${displayText}\n\nVALIDATION KRONOS: scalp Price Action bloqué. Il faut le prix, les bougies et le bid/ask du flux public Deriv; les données d'un autre fournisseur ne seront pas mélangées et le coût de spread ne sera pas supposé.`,
+      validation: { ...validation, valid: false, reason: "Flux Deriv ou spread bid/ask non confirmé." },
+      meta: { ...meta, derivFeedConfirmed: Boolean(meta.derivFeedConfirmed), derivSpreadConfirmed: Boolean(meta.derivSpreadConfirmed) },
     });
   }
   if (!quickMode && !hasChartImages && !apiOnlySetup && meta.technicalSnapshot && meta.technicalSnapshot.valid === false) {
@@ -11052,108 +10215,18 @@ function buildNoSignalDiagnostic(details = {}) {
   const validation = details.validation || {};
   const quality = meta.imageQuality || {};
   const technical = meta.technicalSnapshot || {};
-  const marketOutlook = meta.marketOutlook || null;
-  const priceActionCandidate = !quality.images && Array.isArray(meta.priceActionAnalysis?.candidates)
-    ? meta.priceActionAnalysis.candidates.find((item) => [item.entry, item.stop, item.tp1, item.tp2].every((value) => value != null && Number.isFinite(Number(value))))
-    : null;
   const levelCheck = meta.levelCheck || {};
   const explanation = `${details.explanation || ""} ${validation.reason || ""} ${levelCheck.reason || ""}`.toLowerCase();
 
   if (/flux public deriv|flux deriv ou spread bid\/ask non confirmé/.test(explanation)) {
-    const partialScenariosAvailable = marketOutlook?.status === "insufficient_continuity"
-      && Number(marketOutlook.bars) >= 30
-      && marketOutlook.integrityConfirmed === true
-      && marketOutlook.dataFresh !== false
-      && marketOutlook.bullishScenario && marketOutlook.bearishScenario
-      && !/suspendu/i.test(`${marketOutlook.bullishScenario} ${marketOutlook.bearishScenario}`);
     return {
-      status: "EXECUTION_DATA_INCOMPLETE",
-      statusLabel: partialScenariosAvailable ? "Lecture OHLC partielle · exécution suspendue" : "Lecture disponible · exécution suspendue",
-      userMessage: partialScenariosAvailable
-        ? `Lecture OHLC partielle : ${Number(marketOutlook.bars)} bougies valides, ${Number(marketOutlook.continuousBars)} consécutives. Les deux scénarios conditionnels sont affichés; seul le plan d'ordre copiable attend un flux Deriv et un bid/ask confirmés (${meta.executionReadiness?.reason || "données d'exécution incomplètes"}).`
-        : meta.marketOutlook
-          ? `Analyse OHLC terminée. Seul le plan d'ordre copiable est suspendu : ${meta.executionReadiness?.reason || "flux Deriv ou bid/ask non confirmé"}.`
-        : "Le prix, les bougies et le bid/ask ne sont pas confirmés sur le même flux Deriv. Kronos bloque le scalping plutôt que de mélanger des cotations différentes.",
-      nextActions: partialScenariosAvailable
-        ? [
-          "Pour l'instant, surveille uniquement les clôtures et retests décrits dans les deux scénarios conditionnels.",
-          `Pour afficher un ordre exécutable chez Deriv, il faut aussi un historique Deriv aligné et un bid/ask confirmé (${meta.executionReadiness?.reason || "données d'exécution incomplètes"}).`,
-          "Ne copie pas un plan calculé avec une source externe pour l'exécuter chez Deriv.",
-        ]
-        : [
-          "Réessaie quand les cotations Deriv répondent.",
-          "Vérifie la paire et l'unité de temps choisies.",
-          "Ne copie pas un plan affiché avec une source externe pour l'exécuter chez Deriv.",
-        ],
-    };
-  }
-
-  if (marketOutlook?.status === "incoherent_data" && !quality.images) {
-    const qualityRead = technical.historyQuality || {};
-    return {
-      status: "OHLC_INCOHERENT",
-      statusLabel: "Bougies OHLC à vérifier",
-      userMessage: `Les bougies ont été lues, mais l'échantillon récent contient ${Number(qualityRead.invalidBars) || 0} bougie(s) invalide(s) et ${Number(qualityRead.conflictingDuplicates) || 0} horodatage(s) contradictoire(s). Kronos conserve les observations calculables, mais ne publie pas de biais scalp confirmé ni d'ordre copiable sur cette base.`,
+      status: "FLUX_DERIV_INCOMPLET",
+      statusLabel: "Flux Deriv incomplet",
+      userMessage: "Le prix, les bougies et le bid/ask ne sont pas confirmés sur le même flux Deriv. Kronos bloque le scalping plutôt que de mélanger des cotations différentes.",
       nextActions: [
-        "Relancer l'analyse pour récupérer une série OHLC Deriv propre.",
-        "Vérifier que la paire et l'unité de temps choisies correspondent bien à la source des bougies.",
-        "Ne pas interpréter les niveaux de cette série comme un plan d'entrée.",
-      ],
-    };
-  }
-
-  if (marketOutlook?.status === "insufficient_continuity" && !quality.images) {
-    const bars = Math.max(0, Number(marketOutlook.continuousBars) || 0);
-    return {
-      status: "OHLC_DISCONTINUOUS",
-      statusLabel: "Historique scalp interrompu",
-      userMessage: `Kronos a reçu ${Number(marketOutlook.bars) || 0} bougies valides, mais seulement ${bars} à la suite sans coupure récente. Les scénarios conditionnels basés sur les niveaux mesurés restent affichés; le biais scalp confirmé et tout ordre copiable attendent un historique continu d'au moins 30 bougies.`,
-      nextActions: [
-        `Attendre au moins 30 bougies consécutives ${marketOutlook.timeframe || meta.timeframe || ""}, puis relancer l'analyse.`,
-        marketOutlook.trigger || "Les scénarios restent suspendus jusqu'à ce que la série soit continue.",
-        "Si la coupure vient d'une fermeture de marché, laisser la nouvelle séance fournir des bougies fraîches.",
-      ],
-    };
-  }
-
-  if (marketOutlook?.status === "insufficient_structure" && !quality.images) {
-    const bars = Math.max(0, Number(marketOutlook.bars) || Number(technical.bars) || 0);
-    const required = Math.max(0, Number(marketOutlook.requiredStructureBars) || 0);
-    return {
-      status: "PA_STRUCTURE_PARTIAL",
-      statusLabel: "OHLC lu · structure scalp partielle",
-      userMessage: `Kronos a bien lu ${bars} bougies ${marketOutlook.timeframe || meta.timeframe || ""}, mais il en faut ${required} pour confirmer un biais structurel sur cette unité. Une orientation HH/HL ou LH/LL peut être affichée comme provisoire; elle reste à confirmer. Aucun ordre copiable n'est émis.`,
-      nextActions: [
-        `Compléter l'historique jusqu'à ${required} bougies clôturées ${marketOutlook.timeframe || meta.timeframe || ""}.`,
-        marketOutlook.trigger || "Conserver les scénarios comme hypothèses, sans biais confirmé.",
-        "Relancer l'analyse après réception d'un historique frais et aligné.",
-      ],
-    };
-  }
-
-  if (priceActionCandidate) {
-    const direction = priceActionCandidate.directionLabel || (priceActionCandidate.direction === 1 ? "ACHAT" : "VENTE");
-    return {
-      status: "PA_CANDIDATE_READ_ONLY",
-      statusLabel: `Candidat ${direction} repéré · analyse disponible`,
-      userMessage: `Kronos a détecté une configuration ${priceActionCandidate.setup === "break_retest" ? "cassure + retest" : "rejet confirmé"} dans les bougies reçues. Ses niveaux théoriques sont détaillés dans le panneau Price Action; le moteur reste en recherche et n'autorise pas leur copie comme ordre.`,
-      nextActions: [
-        "Vérifier la clôture de la bougie et le retest sur le graphique Deriv correspondant.",
-        "Contrôler spread, commission et glissement avant d'évaluer ce scénario.",
-        "Comparer son résultat au taux historique Kronos affiché séparément, s'il existe.",
-      ],
-    };
-  }
-
-  if (/détecteur cassure\/retest reste en recherche|aucun déclencheur price action validé|aucune règle automatique de déclenchement n'est validée pour la production/.test(explanation)) {
-    return {
-      status: "PA_TRIGGER_REQUIRED",
-      statusLabel: "Analyse Price Action · confirmation attendue",
-      userMessage: "Kronos a lu les bougies et décrit les deux scénarios. La tendance seule ne constitue pas une entrée; attends une cassure suivie d'un retest confirmé ou un rejet clôturé sur un niveau mesurable.",
-      nextActions: [
-        "Lis le scénario principal et son invalidation dans la carte Price Action.",
-        "Attends la clôture du déclencheur avant toute entrée.",
-        "Le mode Recherche OHLC peut montrer un candidat expérimental, sans niveau copiable.",
+        "Réessaie quand les cotations Deriv répondent.",
+        "Vérifie la paire et l'unité de temps choisies.",
+        "Ne copie pas un plan affiché avec une source externe pour l'exécuter chez Deriv.",
       ],
     };
   }
@@ -11225,29 +10298,7 @@ function buildNoSignalDiagnostic(details = {}) {
     };
   }
 
-  // A completed OHLC read is still useful when the market is neutral or the
-  // current candle has not confirmed an entry. `technical.valid` also includes
-  // trend/confluence checks, so treating every false value as bad data hid a
-  // valid market read behind the misleading "Données marché faibles" label.
-  if (marketOutlook?.status === "context_only" && !quality.images) {
-    const bars = Math.max(0, Number(marketOutlook.bars) || Number(technical.bars) || 0);
-    return {
-      status: "OHLC_CONTEXT_READY",
-      statusLabel: "Lecture OHLC réalisée · entrée non confirmée",
-      userMessage: `Kronos a lu ${bars} bougies ${marketOutlook.timeframe || meta.timeframe || ""} (${technical.source || meta.historySource || "source inconnue"}). ${marketOutlook.bias || "Le biais reste indéterminé."} Aucun déclencheur de scalping n'est validé maintenant; aucun niveau d'ordre n'est publié.`,
-      nextActions: [
-        marketOutlook.trigger || "Attendre une clôture confirmée puis un retest/rejet.",
-        marketOutlook.invalidation || "Réévaluer le scénario après une clôture qui invalide la structure.",
-        "Relancer l'analyse après la clôture d'une nouvelle bougie sur le même timeframe.",
-      ],
-    };
-  }
-
-  const historyInsufficient = Number(technical.bars || 0) < 30
-    || technical.stale === true
-    || technical.historyFresh === false
-    || technical.timeframeCompatible === false;
-  if (historyInsufficient || /historique insuffisant|donnée non fiable|historique non aligné/.test(explanation)) {
+  if (technical.valid === false || /historique insuffisant|donnée non fiable|fallback|indisponible/.test(explanation)) {
     return {
       status: "DONNEES_FAIBLES",
       statusLabel: "Données marché faibles",
@@ -11269,23 +10320,6 @@ function buildNoSignalDiagnostic(details = {}) {
         "Attendre une cassure, un retest ou un rejet clair.",
         "Surveiller les zones support/résistance indiquées dans l'analyse.",
         "Relancer après une nouvelle bougie ou sur un timeframe supérieur.",
-      ],
-    };
-  }
-
-  // A healthy, fresh OHLC series with no confirmed direction is a setup
-  // decision, not a data outage. Keep chartless reads useful for other styles too.
-  if (!quality.images && Number(technical.bars || 0) >= 30
-    && technical.stale !== true && technical.historyFresh !== false
-    && technical.timeframeCompatible !== false) {
-    return {
-      status: "SETUP_NON_CONFIRME",
-      statusLabel: "Données lues · setup non confirmé",
-      userMessage: `Les ${technical.bars} bougies ${meta.timeframe || ""} sont disponibles, mais elles ne valident pas encore une entrée selon le style ${meta.style || "sélectionné"}. Aucun SL/TP n'est inventé.`,
-      nextActions: [
-        "Attendre la clôture d'une bougie qui confirme le scénario, puis son retest si nécessaire.",
-        "Consulter la tendance, les niveaux calculés et la structure OHLC affichés dans cette analyse.",
-        "Relancer l'analyse après une nouvelle clôture, sans changer de paire ni de timeframe.",
       ],
     };
   }
@@ -12306,7 +11340,7 @@ async function saveMarketCache(cache, { force = false } = {}) {
       source: history.source,
       timeframe: history.timeframe || null,
       asOf: history.asOf,
-      bars: Array.isArray(history.bars) ? history.bars.slice(-HISTORY_CACHE_MAX_BARS) : [],
+      bars: Array.isArray(history.bars) ? history.bars.slice(-80) : [],
     }])),
     historyVariants: Object.fromEntries(Object.entries(mergedHistoryVariants).map(([variant, histories]) => [
       variant,
@@ -12314,14 +11348,14 @@ async function saveMarketCache(cache, { force = false } = {}) {
         source: history.source,
         timeframe: history.timeframe || null,
         asOf: history.asOf,
-        bars: Array.isArray(history.bars) ? history.bars.slice(-HISTORY_CACHE_MAX_BARS) : [],
+        bars: Array.isArray(history.bars) ? history.bars.slice(-80) : [],
       }])),
     ])),
     updatedAt: new Date().toISOString(),
   };
   memoryCache.marketDocument = trimmed;
   if (!force && Date.now() - memoryCache.marketCachePersistedAt < MARKET_CACHE_PERSIST_INTERVAL_MS) return trimmed;
-  if (await promiseWithTimeout(saveStateDocument("market-cache", trimmed).catch(() => false), 700, false)) {
+  if (await saveStateDocument("market-cache", trimmed)) {
     memoryCache.marketCachePersistedAt = Date.now();
     return trimmed;
   }
@@ -12386,7 +11420,7 @@ function mergeCachedHistories(existing, histories, options = {}) {
         // indicator derived from it (SMA/RSI/support-resistance) kept reporting as
         // current. Preserve the bars' own asOf when they carry one.
         asOf: bars._meta?.asOf || new Date().toISOString(),
-        bars: bars.slice(-HISTORY_CACHE_MAX_BARS),
+        bars: bars.slice(-80),
       };
     }
   }
@@ -13277,141 +12311,6 @@ async function consumeAnonymousQuota(req, feature) {
   }
   return { ok: true, anonymous: true, feature, plan: "visitor", limit, used, remaining: Math.max(0, limit - used) };
 }
-
-// The analysis console must remain usable while PostgreSQL is down. Authentication
-// and durable quota/history still require the database; in degraded mode requests
-// are treated as visitors and receive a small process-local quota, never premium
-// privileges. The UI marks that results won't be persisted.
-const degradedAnalysisUsage = new Map();
-const MAX_DEGRADED_ANALYSIS_QUOTA_ENTRIES = 10_000;
-const ANALYSIS_STORAGE_CHECK_TIMEOUT_MS = 1_800;
-const ANALYSIS_STORAGE_FAILURE_COOLDOWN_MS = 30_000;
-let analysisStorageUnavailableUntil = 0;
-
-function databaseFailureReasonCode(error) {
-  const code = String(error?.code || "").toUpperCase();
-  const message = String(error?.message || "").toLowerCase();
-  if (["28P01", "28000"].includes(code)) return "credentials_rejected";
-  if (code === "3D000") return "database_name_invalid";
-  if (code === "42501") return "database_permission_denied";
-  if (code.startsWith("42") || code.startsWith("3F")) return "database_schema_or_query_error";
-  if (["ENOTFOUND", "EAI_AGAIN"].includes(code)) return "database_host_unresolved";
-  if (["ECONNREFUSED", "ECONNRESET", "08001", "08006", "57P01"].includes(code)) return "database_connection_failed";
-  if (["ETIMEDOUT", "ESOCKETTIMEDOUT", "57014"].includes(code) || /timeout|timed out/.test(message)) return "database_connection_timeout";
-  if (/ssl|tls|certificate/.test(`${code} ${message}`)) return "database_tls_error";
-  return "database_unavailable";
-}
-
-function databaseKnownUnavailable() {
-  const health = providerHealth.get("database");
-  if (Date.now() < analysisStorageUnavailableUntil) return true;
-  if (!health || health.fail <= health.ok) return false;
-  const lastFail = Date.parse(health.lastFail || "") || 0;
-  const lastOk = Date.parse(health.lastOk || "") || 0;
-  return lastFail >= lastOk
-    && Date.now() - lastFail < ANALYSIS_STORAGE_FAILURE_COOLDOWN_MS;
-}
-
-function markAnalysisStorageUnavailable(reason = "storage_unavailable") {
-  analysisStorageUnavailableUntil = Date.now() + ANALYSIS_STORAGE_FAILURE_COOLDOWN_MS;
-  const safeReason = sanitizeError(String(reason || "storage_unavailable"));
-  supabaseUnavailable = true;
-  supabaseLastError = safeReason;
-  recordProviderHealth("database", false, safeReason);
-  logOnce("analysis-storage", safeReason);
-}
-
-function markAnalysisStorageAvailable() {
-  analysisStorageUnavailableUntil = 0;
-  supabaseUnavailable = false;
-  supabaseLastError = null;
-  recordProviderHealth("database", true);
-}
-
-function consumeDegradedAnalysisQuota(req) {
-  const today = new Date().toISOString().slice(0, 10);
-  const limit = VISITOR_DAILY_ANALYSES_LIMIT;
-  const identity = clientFingerprint(req) + "|" + cookieValue(req, "oracle_session");
-  const fingerprint = createHash("sha256").update(identity).digest("hex");
-  const key = today + "|" + fingerprint;
-
-  for (const storedKey of degradedAnalysisUsage.keys()) {
-    if (!storedKey.startsWith(today + "|")) degradedAnalysisUsage.delete(storedKey);
-  }
-  while (!degradedAnalysisUsage.has(key) && degradedAnalysisUsage.size >= MAX_DEGRADED_ANALYSIS_QUOTA_ENTRIES) {
-    const oldestKey = degradedAnalysisUsage.keys().next().value;
-    if (!oldestKey) break;
-    degradedAnalysisUsage.delete(oldestKey);
-  }
-
-  const used = degradedAnalysisUsage.get(key) || 0;
-  if (used >= limit) {
-    return {
-      ...quotaExceededPayload({
-        error: "visitor_quota_exceeded",
-        feature: "analysis",
-        plan: "visitor",
-        limit,
-        used,
-        message: "Limite provisoire atteinte pendant l'indisponibilite du stockage.",
-        upgradeHint: "Le quota normal sera retabli avec la base de donnees.",
-      }),
-      storageDegraded: true,
-    };
-  }
-
-  const nextUsed = used + 1;
-  degradedAnalysisUsage.set(key, nextUsed);
-  return {
-    ok: true,
-    anonymous: true,
-    feature: "analysis",
-    plan: "visitor",
-    limit,
-    used: nextUsed,
-    remaining: Math.max(0, limit - nextUsed),
-    storageDegraded: true,
-  };
-}
-
-async function getAnalysisRequestAccess(req) {
-  let session = null;
-  let storageDegraded = databaseKnownUnavailable();
-
-  if (!storageDegraded) {
-    const sessionResult = await promiseWithTimeout(
-      currentSession(req).then((value) => ({ value }), (error) => ({ error })),
-      ANALYSIS_STORAGE_CHECK_TIMEOUT_MS,
-      { timedOut: true },
-    );
-    if (sessionResult?.timedOut || sessionResult?.error) {
-      storageDegraded = true;
-      markAnalysisStorageUnavailable(sessionResult.error?.message || "session lookup timed out");
-    } else {
-      session = sessionResult.value;
-    }
-  }
-
-  let quota = null;
-  if (!storageDegraded) {
-    const quotaResult = await promiseWithTimeout(
-      consumeQuota(session?.user, "analysis", req).then((value) => ({ value }), (error) => ({ error })),
-      ANALYSIS_STORAGE_CHECK_TIMEOUT_MS,
-      { timedOut: true },
-    );
-    if (quotaResult?.timedOut || quotaResult?.error) {
-      storageDegraded = true;
-      markAnalysisStorageUnavailable(quotaResult.error?.message || "quota storage check timed out");
-    } else {
-      quota = quotaResult.value;
-      markAnalysisStorageAvailable();
-    }
-  }
-
-  if (storageDegraded) quota = consumeDegradedAnalysisQuota(req);
-  return { session, quota, storageDegraded };
-}
-
 function quotaSnapshot(user = {}) {
   const today = new Date().toISOString().slice(0, 10);
   const usage = normalizeUsage(user.usage, today);
@@ -15032,35 +13931,6 @@ async function recordLearningAnalysis(result, body, context) {
   return id;
 }
 
-async function persistAnalysisBestEffort(result, body, context) {
-  if (databaseKnownUnavailable()) {
-    result.meta = {
-      ...(result.meta || {}),
-      storageDegraded: true,
-    };
-    return null;
-  }
-
-  const savedId = await promiseWithTimeout(
-    recordLearningAnalysis(result, body, context).catch((error) => {
-      markAnalysisStorageUnavailable(error.message || "analysis history save failed");
-      return null;
-    }),
-    1_200,
-    null,
-  );
-  if (!savedId) {
-    if (!databaseKnownUnavailable()) markAnalysisStorageUnavailable("analysis history save timed out");
-    result.meta = {
-      ...(result.meta || {}),
-      storageDegraded: true,
-    };
-  } else {
-    markAnalysisStorageAvailable();
-  }
-  return savedId;
-}
-
 // For any OPEN analysis that actually went through a real broker order (semi-
 // automatic confirm or the autonomous bot -- trade_orders.status = 'SENT' with a
 // broker_order_id), the broker itself is the ground truth for what happened, not
@@ -16082,17 +14952,13 @@ function calibrationFor(log, body = {}) {
   const targetProfile = normalizeTargetProfile(body.targetProfile);
   const prior = CALIBRATION_REFERENCE_WIN_RATE;
   const buckets = [
-    { label: `${pair} / ${timeframe} / ${strategy} / ${style} / ${targetProfile}`, matches: (item) => item.targetProfile === targetProfile && item.style === style && (item.strategy || "Swing Trading") === strategy && item.pair === pair && item.timeframe === timeframe },
-    { label: `${pair} / ${style} / ${targetProfile} (toutes UT et strategies)`, matches: (item) => item.targetProfile === targetProfile && item.style === style && item.pair === pair },
-    { label: `${strategy} / ${style} / ${targetProfile} (toutes paires et UT)`, matches: (item) => item.targetProfile === targetProfile && item.style === style && (item.strategy || "Swing Trading") === strategy },
-    { label: `${style} / ${targetProfile} (toutes paires, UT et strategies)`, matches: (item) => item.targetProfile === targetProfile && item.style === style },
+    (item) => item.targetProfile === targetProfile && item.style === style && (item.strategy || "Swing Trading") === strategy && item.pair === pair && item.timeframe === timeframe,
+    (item) => item.targetProfile === targetProfile && item.style === style && item.pair === pair,
+    (item) => item.targetProfile === targetProfile && item.style === style && (item.strategy || "Swing Trading") === strategy,
+    (item) => item.targetProfile === targetProfile && item.style === style,
   ];
-  let smallestAvailable = null;
-  for (const bucket of buckets) {
-    const sample = log.outcomes.filter((item) => bucket.matches(item) && ["win", "loss"].includes(item.result)).slice(-200);
-    if (sample.length && (!smallestAvailable || sample.length > smallestAvailable.sample.length)) {
-      smallestAvailable = { scope: bucket.label, sample };
-    }
+  for (const matches of buckets) {
+    const sample = log.outcomes.filter((item) => matches(item) && ["win", "loss"].includes(item.result)).slice(-200);
     if (sample.length >= 8) {
       const wins = sample.filter((item) => item.result === "win").length;
       const rawWinRate = wins / sample.length;
@@ -16104,29 +14970,15 @@ function calibrationFor(log, body = {}) {
         samples: sample.length,
         winRate: Math.round(rawWinRate * 100),
         shrunkWinRate: Math.round(shrunkWinRate * 100),
-        scope: bucket.label,
         confidenceLabel,
         adjustment,
         message: `${sample.length} résultats (${confidenceLabel}), winrate observé ${Math.round(rawWinRate * 100)}% ramené à ${Math.round(shrunkWinRate * 100)}% après pondération par la taille d'échantillon (prior ${pair} ${Math.round(prior * 100)}%), ajustement ${adjustment}.`,
       };
     }
   }
-  if (smallestAvailable) {
-    const wins = smallestAvailable.sample.filter((item) => item.result === "win").length;
-    return {
-      samples: smallestAvailable.sample.length,
-      winRate: Math.round((wins / smallestAvailable.sample.length) * 100),
-      shrunkWinRate: null,
-      scope: smallestAvailable.scope,
-      confidenceLabel: winRateConfidenceLabel(smallestAvailable.sample.length),
-      adjustment: 0,
-      message: `${smallestAvailable.sample.length} closed outcomes; observed win rate ${Math.round((wins / smallestAvailable.sample.length) * 100)}%; no score adjustment because the sample is below 8.`,
-    };
-  }
   return {
     samples: 0,
     winRate: null,
-    scope: null,
     confidenceLabel: "aucune donnée",
     adjustment: 0,
     message: "Aucun résultat confirmé pour ce style/contexte: aucun ajustement de score appliqué.",
