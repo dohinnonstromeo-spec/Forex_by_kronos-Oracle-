@@ -27,6 +27,7 @@ import { createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 import { createServer as createNetServer } from "node:net";
 import { Readable } from "node:stream";
 import { createReadBody, sendJson } from "../http-helpers.mjs";
+import { hashPassword as createPasswordHash, verifyPassword as checkPasswordHash } from "../auth-crypto.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const secretPath = join(root, "secret.dev");
@@ -76,6 +77,17 @@ test("HTTP helpers parse bounded JSON and write JSON responses", async () => {
   assert.equal(response.status, 201);
   assert.equal(response.headers["Content-Type"], "application/json; charset=utf-8");
   assert.deepEqual(JSON.parse(response.body), { ok: true });
+});
+
+test("auth crypto uses 600000 iterations and keeps legacy PBKDF2 hashes readable", () => {
+  const password = "TestPassword123!";
+  const current = createPasswordHash(password);
+  assert.match(current, /^pbkdf2_sha256\$600000\$/);
+  assert.equal(checkPasswordHash(password, current), true);
+  const salt = randomBytes(16).toString("hex");
+  const legacyHash = pbkdf2Sync(password, salt, 120000, 32, "sha256").toString("hex");
+  assert.equal(checkPasswordHash(password, `pbkdf2_sha256$120000$${salt}$${legacyHash}`), true);
+  assert.equal(checkPasswordHash("wrong", current), false);
 });
 
 before(async () => {

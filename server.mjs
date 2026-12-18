@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import { createReadStream, existsSync, statSync, readFileSync, mkdirSync } from "node:fs";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createCipheriv, createDecipheriv, createHash, createHmac, pbkdf2Sync, randomBytes, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createGzip, createBrotliCompress, brotliCompressSync, gzipSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
 import pg from "pg";
@@ -20,6 +20,7 @@ import { createPaymentRoutes, PAYMENT_SCHEMA_STATEMENTS } from "./payments.mjs";
 import { configureAdminAudit, listAdminAudit, logAdminAction } from "./admin-audit.mjs";
 import { assessAnalysisDataReliability as sharedAssessAnalysisDataReliability, buildPricePayload, isLivePriceSource, isUsableLivePrice, qualityGateLivePriceChecks, validateTradeLevels as sharedValidateTradeLevels } from "./trading-safety.mjs";
 import { createReadBody, sendJson } from "./http-helpers.mjs";
+import { hashPassword, resetTokenHash, sessionHash, verifyPassword } from "./auth-crypto.mjs";
 
 let readBodyImpl = null;
 function readBody(req) {
@@ -10836,32 +10837,6 @@ function timingSafeStringEqual(a, b) {
 
 function normalizeAdminToken(value = "") {
   return String(value).trim().replace(/^["']+|["']+$/g, "");
-}
-
-function hashPassword(password) {
-  const salt = randomBytes(16).toString("hex");
-  const hash = pbkdf2Sync(password, salt, 600000, 32, "sha256").toString("hex");
-  return `pbkdf2_sha256$600000$${salt}$${hash}`;
-}
-
-function verifyPassword(password, stored = "") {
-  const [algo, iterations, salt, hash] = String(stored).split("$");
-  if (algo !== "pbkdf2_sha256" || !iterations || !salt || !hash) return false;
-  const computed = pbkdf2Sync(password, salt, Number(iterations), 32, "sha256");
-  const expected = Buffer.from(hash, "hex");
-  return expected.length === computed.length && timingSafeEqual(expected, computed);
-}
-
-function sessionHash(token) {
-  return pbkdf2Sync(String(token), "oracle_forex_session", 40000, 32, "sha256").toString("hex");
-}
-
-// Same treatment as sessionHash: the token is already high-entropy random (not a
-// user-chosen secret), so a fast keyed hash is appropriate -- distinct salt string
-// for domain separation, so a leaked reset-token hash can't be replayed as a session
-// token hash or vice versa.
-function resetTokenHash(token) {
-  return pbkdf2Sync(String(token), "oracle_forex_reset", 40000, 32, "sha256").toString("hex");
 }
 
 function requestOrigin(req) {
