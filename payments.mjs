@@ -216,7 +216,7 @@ export function createPaymentRoutes(deps) {
     } catch (error) {
       // On libère la réservation : le prochain webhook (ou l'admin) pourra réessayer.
       await sqlRun("UPDATE payment_orders SET fulfilled_at = NULL WHERE id = ?", [order.id]);
-      deps.log?.("payments-fulfil", `livraison de la commande ${order.id} échouée`);
+      deps.log?.("payments-fulfil", "livraison de commande échouée");
       throw error;
     }
   }
@@ -250,7 +250,7 @@ export function createPaymentRoutes(deps) {
     try {
       await deps.logAdminAction({ actor: admin.user?.email || "ADMIN_TOKEN (secours)", action, target, detail, ip: req.socket?.remoteAddress });
     } catch (error) {
-      deps.log?.("admin-audit", `journalisation admin indisponible (${String(error?.message || error).slice(0, 120)})`);
+      deps.log?.("admin-audit", "journalisation admin indisponible");
     }
   }
 
@@ -330,7 +330,7 @@ export function createPaymentRoutes(deps) {
       return sendJson(res, 200, { ok: true, orderId: order.id, mode: "manual", instructions: checkout.instructions, contact: checkout.contact || null });
     } catch (error) {
       await sqlRun("UPDATE payment_orders SET status = 'failed', updated_at = ? WHERE id = ? AND status = 'pending'", [nowIso(), order.id]);
-      deps.log?.("payments-checkout", `création du paiement échouée (${error.message})`);
+      deps.log?.("payments-checkout", "création de paiement échouée");
       return sendJson(res, 502, { ok: false, error: "payment_provider_error", message: "Le service de paiement ne répond pas. Réessaie dans un instant." });
     }
   }

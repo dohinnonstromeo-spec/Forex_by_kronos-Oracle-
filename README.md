@@ -164,3 +164,11 @@ FREE_DAILY_DETECTIONS=8
 Pour brancher UptimeRobot, crée un moniteur HTTP(s) sur `https://<ton-domaine>/api/health`, attends un code 2xx, puis associe un contact d'alerte (courriel ou intégration disponible dans ton compte). Choisis un intervalle compatible avec ton offre et vérifie le moniteur après le premier déploiement. Une alerte liveness confirme seulement que le serveur répond : ajoute un second moniteur sur `/api/ready` si tu veux être averti lorsque le stockage n'est pas prêt.
 
 Les erreurs HTTP non gérées sont consignées en JSON avec l'heure, l'événement, le statut et le type d'erreur. Le message, la pile, les en-têtes, les URL et le corps de requête sont volontairement absents pour éviter d'écrire des secrets dans les logs. Configure les alertes de disponibilité dans UptimeRobot et consulte les journaux Render lors d'une alerte; ne copie pas les secrets dans les règles d'alerte.
+
+### Durcissements récents
+
+- Les nouveaux mots de passe utilisent PBKDF2-SHA256 à 600 000 itérations. Les anciens formats `pbkdf2_sha256$itérations$sel$hash` restent acceptés et sont migrés après une connexion réussie.
+- Les webhooks de paiement sont vérifiés par HMAC avant lecture, valident montant et devise sur la commande serveur, et bloquent la réutilisation d'une même référence de transaction entre commandes.
+- Les contenus riches du CMS sont filtrés par liste blanche côté serveur avant publication.
+- La pause globale bloque les confirmations et les schedulers swing et scalp; les gardes de plafond et de risque existantes continuent de s'appliquer.
+- Les helpers HTTP, le calcul des règles de sécurité trading et les fonctions cryptographiques d'authentification sont testés à partir de leurs modules de production.

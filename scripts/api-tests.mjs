@@ -260,7 +260,8 @@ test("login: successful authentication upgrades a legacy PBKDF2 hash", async () 
   await postJson("/api/signup", { name: "ApiTest", email, password });
   const salt = randomBytes(16).toString("hex");
   const legacyHash = pbkdf2Sync(password, salt, 120000, 32, "sha256").toString("hex");
-  const db = new DatabaseSync(dbPath);
+  const db = new DatabaseSync(dbPath, { timeout: 30000 });
+  db.exec("PRAGMA busy_timeout = 30000");
   db.prepare("UPDATE users SET password_hash = ? WHERE email = ?").run(`pbkdf2_sha256$120000$${salt}$${legacyHash}`, email);
   db.close();
 
