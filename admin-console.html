@@ -15,6 +15,9 @@
       <nav class="nav">
         <button class="nav-link active" data-view="overview"><span>◈</span> Vue d’ensemble</button>
         <button class="nav-link" data-view="members"><span>♙</span> Membres</button>
+        <button class="nav-link" data-view="autotrade"><span>⟳</span> Auto-trade</button>
+        <button class="nav-link" data-view="content"><span>▤</span> Contenu</button>
+        <button class="nav-link" data-view="licenses"><span>⌑</span> Licences MT5</button>
         <button class="nav-link" data-view="audit"><span>≋</span> Journal d’audit</button>
       </nav>
       <div class="sidebar-foot"><span class="status-dot"></span> Accès administrateur <button id="logout" class="quiet">Verrouiller</button></div>
@@ -35,10 +38,23 @@
         </div>
         <article class="panel emergency"><div><p class="eyebrow">INTERRUPTEUR D’URGENCE</p><h2 id="pause-title">Trading global</h2><p id="pause-copy">Le statut sera chargé avec les données de contrôle.</p></div><button id="pause-toggle" class="button danger" disabled>Pause d’urgence</button></article>
         <article class="panel"><div class="section-head"><div><p class="eyebrow">LIVRAISON BROKER</p><h2>Ordres à statut incertain</h2></div><span id="uncertain-count" class="pill">0</span></div><div id="uncertain-orders" class="empty">Aucun ordre à vérifier.</div></article>
+        <article class="panel"><div class="section-head"><div><p class="eyebrow">SANTÉ SYSTÈME</p><h2>Disponibilité</h2></div><button id="health-refresh" class="button secondary">Vérifier</button></div><div id="health-status" class="cards compact"></div></article>
       </section>
       <section id="view-members" class="view" hidden>
         <article class="panel"><div class="section-head"><div><p class="eyebrow">COMPTES</p><h2>Répertoire des membres</h2></div><input id="member-search" class="search" type="search" placeholder="Rechercher nom ou email" aria-label="Rechercher un membre"></div><div class="table-wrap"><table><thead><tr><th>Membre</th><th>Offre</th><th>Inscription</th><th></th></tr></thead><tbody id="members-list"><tr><td colspan="4" class="empty">Chargement…</td></tr></tbody></table></div></article>
         <article id="member-detail" class="panel detail" hidden><div class="section-head"><div><p class="eyebrow">FICHE MEMBRE</p><h2 id="detail-name">—</h2><p id="detail-email"></p></div><button id="close-detail" class="button secondary">Fermer</button></div><div id="detail-metrics" class="cards compact"></div><div class="member-actions"><label>Durée du Premium (jours)<input id="premium-days" type="number" min="1" max="730" value="30"></label><button id="grant-premium" class="button primary">Accorder le Premium</button><button id="revoke-premium" class="button danger">Retirer le Premium</button></div></article>
+      </section>
+      <section id="view-autotrade" class="view" hidden>
+        <article class="panel"><div class="section-head"><div><p class="eyebrow">AUTORISATIONS</p><h2>Demandes et comptes auto-trade</h2></div><button id="auto-refresh" class="button secondary">Recharger</button></div><div id="auto-trade-list" class="stack"><p class="empty">Chargement…</p></div></article>
+      </section>
+      <section id="view-content" class="view" hidden>
+        <article class="panel"><div class="section-head"><div><p class="eyebrow">ÉDITEUR DU SITE</p><h2>Contenu éditable</h2></div><button id="content-refresh" class="button secondary">Recharger</button></div><div id="content-list" class="stack"><p class="empty">Chargement…</p></div></article>
+      </section>
+      <section id="view-licenses" class="view" hidden>
+        <article class="panel"><div class="section-head"><div><p class="eyebrow">ADVANCED SMC SUITE</p><h2>Licences MT5</h2></div><input id="license-search" class="search" type="search" placeholder="Rechercher client, email ou compte" aria-label="Rechercher une licence"></div>
+          <form id="license-form" class="license-form"><h3 id="license-form-title">Créer une licence</h3><input name="id" type="hidden"><label>Nom client<input name="customerName" required maxlength="100"></label><label>WhatsApp<input name="whatsapp" maxlength="25"></label><label>Email du compte (facultatif)<input name="userEmail" type="email"></label><label>Compte MT5 1<input name="account1" inputmode="numeric"></label><label>Compte MT5 2<input name="account2" inputmode="numeric"></label><label>Expiration<input name="expiresOn" type="date"></label><label>Statut<select name="status"><option value="draft">Brouillon</option><option value="delivered">Livrée</option><option value="disabled">Désactivée</option></select></label><div class="form-actions"><button class="button primary">Enregistrer</button><button id="license-cancel" type="button" class="button secondary">Annuler</button></div></form>
+          <div class="table-wrap"><table><thead><tr><th>Client</th><th>Compte(s)</th><th>Expiration</th><th>Statut</th><th>Actions</th></tr></thead><tbody id="licenses-list"><tr><td colspan="5" class="empty">Chargement…</td></tr></tbody></table></div>
+        </article>
       </section>
       <section id="view-audit" class="view" hidden>
         <article class="panel"><div class="section-head"><div><p class="eyebrow">TRAÇABILITÉ</p><h2>Journal d’audit</h2></div><button id="audit-refresh" class="button secondary">Recharger</button></div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Administrateur</th><th>Action</th><th>Cible</th><th>Détails</th><th>IP</th></tr></thead><tbody id="audit-list"><tr><td colspan="6" class="empty">Chargement…</td></tr></tbody></table></div></article>

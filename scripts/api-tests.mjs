@@ -307,6 +307,34 @@ test("admin console: page and first-party assets are served, internal source sta
   assert.equal((await fetch(`${BASE}/admin-audit.mjs`)).status, 404);
 });
 
+test("admin auto-trade console: demandes, autorisation live, réglages, décisions et audit", { skip: !hasSecrets && "needs secret.dev" }, async () => {
+  resetRateLimits();
+  const email = uniqueEmail("apitest_auto_admin");
+  const signup = await postJson("/api/signup", { name: "Auto Admin", email, password: "CorrectPass123!" });
+  const userId = signup.data.user.id;
+  assert.equal((await fetch(`${BASE}/api/admin/auto-trade/requests`)).status, 403);
+
+  const list = await fetch(`${BASE}/api/admin/auto-trade/requests`, { headers: { "X-Admin-Token": ADMIN_TOKEN } });
+  const listData = await list.json();
+  assert.equal(list.status, 200);
+  assert.equal(JSON.stringify(listData).includes("broker_token"), false);
+  assert.equal((await postJson("/api/admin/auto-trade/approve", { userId: "", pairs: ["EUR/USD"] }, { "X-Admin-Token": ADMIN_TOKEN })).status, 400);
+  const approved = await postJson("/api/admin/auto-trade/approve", { userId, days: 7, pairs: ["EUR/USD"], riskPercent: 0.5 }, { "X-Admin-Token": ADMIN_TOKEN });
+  assert.equal(approved.status, 200);
+  const live = await postJson("/api/admin/auto-trade/authorize-live", { userId, authorized: true }, { "X-Admin-Token": ADMIN_TOKEN });
+  assert.equal(live.status, 200);
+  assert.equal((await postJson("/api/admin/auto-trade/authorize-live", { userId: "", authorized: true }, { "X-Admin-Token": ADMIN_TOKEN })).status, 400);
+  const scalp = await postJson("/api/admin/auto-trade/scalp-settings", { userId, scalpEnabled: true, scalpPairs: ["XAU/USD"], scalpLotMode: "auto" }, { "X-Admin-Token": ADMIN_TOKEN });
+  assert.equal(scalp.status, 200);
+  assert.equal((await postJson("/api/admin/auto-trade/scalp-settings", { userId, scalpEnabled: true, scalpPairs: ["NOT/A-PAIR"] }, { "X-Admin-Token": ADMIN_TOKEN })).status, 400);
+  assert.equal((await postJson("/api/admin/auto-trade/reject", { userId, reason: "test" }, { "X-Admin-Token": ADMIN_TOKEN })).status, 200);
+  assert.equal((await postJson("/api/admin/auto-trade/revoke", { userId }, { "X-Admin-Token": ADMIN_TOKEN })).status, 200);
+  const audit = await fetch(`${BASE}/api/admin/audit?limit=50`, { headers: { "X-Admin-Token": ADMIN_TOKEN } }).then((res) => res.json());
+  for (const action of ["auto_trade_approve", "auto_trade_live_authorization", "auto_trade_scalp_settings", "auto_trade_reject", "auto_trade_revoke"]) {
+    assert.ok(audit.entries.some((entry) => entry.action === action && entry.target === userId), `missing ${action} audit event`);
+  }
+});
+
 test("admin: member detail returns safe account telemetry", { skip: !hasSecrets && "needs secret.dev" }, async () => {
   resetRateLimits();
   const email = uniqueEmail("apitest_member_detail");

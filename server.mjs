@@ -3244,6 +3244,7 @@ async function handleApi(req, res, url) {
          updated_at = excluded.updated_at`,
       [userId, authorized ? 1 : 0, authorized ? now : null, authorized ? (admin.user?.email || "token") : null, now, now],
     );
+    await logAdminAction({ actor: admin.user?.email || "ADMIN_TOKEN (secours)", action: "auto_trade_live_authorization", target: userId, detail: { authorized }, ip: req.socket?.remoteAddress });
     sendJson(res, 200, { ok: true, authorized });
     return;
   }
@@ -3343,6 +3344,7 @@ async function handleApi(req, res, url) {
       ],
     );
     await sqlRun("UPDATE auto_trading_accounts SET analysis_style = ?, updated_at = ? WHERE user_id = ?", [analysisStyle, now, userId]);
+    await logAdminAction({ actor: admin.user?.email || "ADMIN_TOKEN (secours)", action: "auto_trade_approve", target: userId, detail: { days, pairs, riskPercent, analysisStyle }, ip: req.socket?.remoteAddress });
     sendJson(res, 200, { ok: true, approvedUntil, analysisStyle });
     return;
   }
@@ -3362,6 +3364,7 @@ async function handleApi(req, res, url) {
        ON CONFLICT(user_id) DO UPDATE SET approval_status = 'rejected', decided_at = excluded.decided_at, decided_by = excluded.decided_by, reject_reason = excluded.reject_reason, updated_at = excluded.updated_at`,
       [userId, now, admin.user?.email || "token", String(body?.reason || "").slice(0, 300) || null, now, now],
     );
+    await logAdminAction({ actor: admin.user?.email || "ADMIN_TOKEN (secours)", action: "auto_trade_reject", target: userId, detail: { reason: String(body?.reason || "").slice(0, 300) }, ip: req.socket?.remoteAddress });
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -3382,6 +3385,7 @@ async function handleApi(req, res, url) {
       `UPDATE auto_trading_accounts SET approval_status = 'revoked', approved_until = ?, decided_at = ?, decided_by = ?, updated_at = ? WHERE user_id = ?`,
       [now, now, admin.user?.email || "token", now, userId],
     );
+    await logAdminAction({ actor: admin.user?.email || "ADMIN_TOKEN (secours)", action: "auto_trade_revoke", target: userId, detail: {}, ip: req.socket?.remoteAddress });
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -3435,6 +3439,7 @@ async function handleApi(req, res, url) {
          updated_at = excluded.updated_at`,
       [userId, scalpEnabled ? 1 : 0, scalpProfitTargetAmount, scalpLossLimitAmount, scalpMaxHoldSeconds, scalpPairs, scalpLotMode, scalpFixedLot, now, now],
     );
+    await logAdminAction({ actor: admin.user?.email || "ADMIN_TOKEN (secours)", action: "auto_trade_scalp_settings", target: userId, detail: { scalpEnabled, scalpPairs: scalpPairsInput, scalpLotMode, scalpFixedLot }, ip: req.socket?.remoteAddress });
     sendJson(res, 200, { ok: true });
     return;
   }
