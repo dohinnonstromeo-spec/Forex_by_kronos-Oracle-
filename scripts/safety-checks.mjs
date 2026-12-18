@@ -9,6 +9,7 @@
 // quick mode based on the same false signal.
 //
 import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import {
   DEFAULT_AUTO_ANALYSIS_STYLE,
   buildStyleSignal,
@@ -477,7 +478,8 @@ check("file locks release resolved keys", serverSource.includes("const settled =
 check("auto-trade status map is bounded and pruned", serverSource.includes("AUTO_TRADE_STATUS_TTL_MS") && serverSource.includes("MAX_AUTO_TRADE_STATUS_ENTRIES") && serverSource.includes("pruneAutoTradeTickStatus"));
 check("deployment intervals and body size are bounded", serverSource.includes("function boundedEnvNumber") && serverSource.includes("MAX_BODY_BYTES = Math.trunc(boundedEnvNumber") && serverSource.includes("AUTO_TRADE_INTERVAL_MS = boundedEnvNumber"));
 check("Supabase table identifier is constrained", serverSource.includes("requestedSupabaseStateTable") && serverSource.includes("/^[A-Za-z_][A-Za-z0-9_]{0,62}$/"));
-check("request body reads have a bounded timeout", serverSource.includes("BODY_READ_TIMEOUT_MS") && serverSource.includes("req.destroy(bodyReadTimeoutError())") && serverSource.includes("clearTimeout(timeout)"));
+const httpHelpersSource = readFileSync(new URL("../http-helpers.mjs", import.meta.url), "utf8");
+check("request body reads have a bounded timeout", serverSource.includes("BODY_READ_TIMEOUT_MS") && httpHelpersSource.includes('req.destroy(bodyError("request_body_timeout", 408))') && httpHelpersSource.includes("clearTimeout(timeout)"));
 check("free and trade quotas are bounded", serverSource.includes("FREE_DAILY_ANALYSES_LIMIT = Math.trunc(boundedEnvNumber") && serverSource.includes("VISITOR_DAILY_DETECTIONS_LIMIT = Math.trunc(boundedEnvNumber") && serverSource.includes("Math.min(10_000, Math.max(1, Math.trunc(cap)))"));
 check("browser isolation headers are present", serverSource.includes("X-DNS-Prefetch-Control") && serverSource.includes("Cross-Origin-Resource-Policy"));
 check("lease and recovery intervals are bounded", serverSource.includes("AUTO_TRADE_LEASE_MS = boundedEnvNumber") && serverSource.includes("SCHEDULER_LEASE_MS = boundedEnvNumber") && serverSource.includes("TRADE_OPERATION_LEASE_MS = boundedEnvNumber") && serverSource.includes("HEARTBEAT_STALE_MS = boundedEnvNumber") && serverSource.includes("SENDING_RECOVERY_INTERVAL_MS = boundedEnvNumber") && serverSource.includes("SENDING_RECOVERY_AFTER_MS = boundedEnvNumber"));

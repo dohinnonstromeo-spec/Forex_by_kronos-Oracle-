@@ -25,6 +25,8 @@ import { join, dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 import { createServer as createNetServer } from "node:net";
+import { Readable } from "node:stream";
+import { createReadBody, sendJson } from "../http-helpers.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const secretPath = join(root, "secret.dev");
@@ -62,6 +64,19 @@ const hasSecrets = Boolean(ADMIN_TOKEN);
 
 let serverProcess = null;
 const createdEmails = [];
+
+test("HTTP helpers parse bounded JSON and write JSON responses", async () => {
+  const readBody = createReadBody({ maxBodyBytes: 16, bodyReadTimeoutMs: 1000 });
+  const req = (text) => Object.assign(Readable.from([Buffer.from(text)]), { headers: { "content-length": String(Buffer.byteLength(text)) } });
+  assert.deepEqual(await readBody(req('{"ok":true}')), { ok: true });
+  await assert.rejects(readBody(req("{invalid}")), (error) => error.statusCode === 400 && error.publicCode === "invalid_json");
+  await assert.rejects(readBody(req("x".repeat(17))), (error) => error.statusCode === 413);
+  const response = { writeHead(status, headers) { this.status = status; this.headers = headers; }, end(body) { this.body = body; } };
+  sendJson(response, 201, { ok: true });
+  assert.equal(response.status, 201);
+  assert.equal(response.headers["Content-Type"], "application/json; charset=utf-8");
+  assert.deepEqual(JSON.parse(response.body), { ok: true });
+});
 
 before(async () => {
   // server.mjs loads secret.dev before applying process.env. Empty overrides are

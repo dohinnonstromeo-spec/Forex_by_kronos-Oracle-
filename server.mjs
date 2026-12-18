@@ -19,6 +19,13 @@ import {
 import { createPaymentRoutes, PAYMENT_SCHEMA_STATEMENTS } from "./payments.mjs";
 import { configureAdminAudit, listAdminAudit, logAdminAction } from "./admin-audit.mjs";
 import { assessAnalysisDataReliability as sharedAssessAnalysisDataReliability, buildPricePayload, isLivePriceSource, isUsableLivePrice, qualityGateLivePriceChecks, validateTradeLevels as sharedValidateTradeLevels } from "./trading-safety.mjs";
+import { createReadBody, sendJson } from "./http-helpers.mjs";
+
+let readBodyImpl = null;
+function readBody(req) {
+  readBodyImpl ||= createReadBody({ maxBodyBytes: MAX_BODY_BYTES, bodyReadTimeoutMs: BODY_READ_TIMEOUT_MS });
+  return readBodyImpl(req);
+}
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const env = await loadEnv(join(root, "secret.dev"));
@@ -7537,55 +7544,6 @@ function splitCsvLine(line) {
 const MAX_BODY_BYTES = Math.trunc(boundedEnvNumber(env.MAX_BODY_BYTES, 25 * 1024 * 1024, 64 * 1024, 50 * 1024 * 1024));
 const BODY_READ_TIMEOUT_MS = Math.trunc(boundedEnvNumber(env.BODY_READ_TIMEOUT_MS, 30_000, 1_000, 120_000));
 
-function bodyTooLargeError() {
-  const error = new Error("payload_too_large");
-  error.statusCode = 413;
-  return error;
-}
-
-function bodyReadTimeoutError() {
-  const error = new Error("request_body_timeout");
-  error.statusCode = 408;
-  return error;
-}
-
-function invalidJsonError() {
-  const error = new Error("invalid_json");
-  error.statusCode = 400;
-  error.publicCode = "invalid_json";
-  return error;
-}
-
-async function readBody(req) {
-  const declaredLength = Number(req.headers["content-length"]);
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) throw bodyTooLargeError();
-  const chunks = [];
-  let total = 0;
-  const timeout = setTimeout(() => req.destroy(bodyReadTimeoutError()), BODY_READ_TIMEOUT_MS);
-  timeout.unref?.();
-  try {
-    for await (const chunk of req) {
-      total += chunk.length;
-      // Don't req.destroy() here: on a connection using "Expect: 100-continue" that
-      // aborts the socket before our own 413 response goes out, leaving the client
-      // with a bare connection reset instead of a readable error. Just stop
-      // buffering and let the caller's error response close the connection cleanly
-      // (see the top-level catch: 413 responses set Connection: close).
-      if (total > MAX_BODY_BYTES) throw bodyTooLargeError();
-      chunks.push(chunk);
-    }
-  } finally {
-    clearTimeout(timeout);
-  }
-  const raw = Buffer.concat(chunks).toString("utf8");
-  if (!raw) return {};
-  try {
-    return JSON.parse(raw);
-  } catch {
-    throw invalidJsonError();
-  }
-}
-
 const MAX_IMAGE_DATA_URL_CHARS = 8 * 1024 * 1024;
 
 function normalizeImages(images) {
@@ -13498,10 +13456,6 @@ function getCompressedAsset(file, stat, encoding) {
   return buffer;
 }
 
-function sendJson(res, status, data) {
-  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
-  res.end(JSON.stringify(data));
-}
 
 function sendRedirect(res, location) {
   res.writeHead(302, { Location: location });
