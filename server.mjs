@@ -1452,7 +1452,7 @@ const httpServer = createServer(async (req, res) => {
     // internal schema detail in the process. The real message is still logged
     // server-side (where it's actually useful, for debugging) via logOnce; what
     // the client gets is a stable, French, non-technical message instead.
-    logOnce("http-error", `requête non gérée (${error.statusCode || 500}): ${error.message}`);
+    logStructuredError("http_request", error, error.statusCode || 500);
     const isPayloadTooLarge = error.statusCode === 413;
     const isInvalidJson = error.publicCode === "invalid_json";
     sendJson(res, error.statusCode || 500, {
@@ -3665,6 +3665,7 @@ async function handleApi(req, res, url) {
   }
 
   if (url.pathname === "/api/health") {
+    if (req.method !== "GET") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
     // /admin-health.html is gated behind this same flag (serveStatic()), but the API
     // it fetches from wasn't -- confirmed live: this returned full internals
     // (database status, provider error history, cache state, learning metrics) to
@@ -9718,6 +9719,18 @@ function logOnce(scope, message, throttleMs = 5 * 60 * 1000) {
   if (last && now - last < throttleMs) return;
   recentLogs.set(key, now);
   console.warn(`[${new Date(now).toISOString().slice(11, 19)}] ${scope}: ${message}`);
+}
+
+function logStructuredError(event, error, status = 500) {
+  // Never serialize error.message, request data, headers, URLs, or stack traces:
+  // provider and database errors can contain credentials or private identifiers.
+  console.error(JSON.stringify({
+    timestamp: new Date().toISOString(),
+    level: "error",
+    event: String(event).replace(/[^a-z0-9_.-]/gi, "_").slice(0, 64),
+    status: Number.isInteger(status) && status >= 400 && status <= 599 ? status : 500,
+    errorType: /^[A-Za-z][A-Za-z0-9]{0,60}$/.test(String(error?.name || "")) ? String(error.name) : "Error",
+  }));
 }
 
 function recordProviderHealth(provider, ok, error = null) {

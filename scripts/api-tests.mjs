@@ -599,9 +599,13 @@ test("public health and config expose safe shapes only", async () => {
   const health = await fetch(`${BASE}/api/health`);
   const healthData = await health.json();
   assert.equal(health.status, 200);
+  assert.equal(healthData.ok, true);
+  assert.equal(typeof healthData.providers, "object");
   assert.equal(healthData.database, undefined);
   assert.equal(healthData.cache, undefined);
   assert.equal(healthData.learning, undefined);
+  const healthPost = await postJson("/api/health", {});
+  assert.equal(healthPost.status, 405);
   const config = await fetch(`${BASE}/api/config`);
   const configData = await config.json();
   assert.equal(config.status, 200);
@@ -676,6 +680,14 @@ test("malformed JSON is rejected as a client error", async () => {
   assert.equal(res.status, 400);
   assert.equal(data.ok, undefined);
   assert.equal(data.error, "invalid_json");
+});
+
+test("structured HTTP error logs omit exception messages and stacks", () => {
+  const source = readFileSync(join(root, "server.mjs"), "utf8");
+  const logger = source.match(/function logStructuredError\([\s\S]*?\n\}/)?.[0] || "";
+  assert.match(logger, /JSON\.stringify/);
+  assert.match(logger, /errorType/);
+  assert.doesNotMatch(logger.slice(logger.indexOf("JSON.stringify(")), /error\.message|error\.stack|headers|body/);
 });
 test("oversized JSON bodies are rejected before route processing", async () => {
   const res = await fetch(BASE + "/api/login", {

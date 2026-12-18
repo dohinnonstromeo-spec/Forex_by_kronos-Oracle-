@@ -156,3 +156,11 @@ FREE_DAILY_ANALYSES=3
 FREE_DAILY_CHAT=25
 FREE_DAILY_DETECTIONS=8
 ```
+
+## Surveillance externe
+
+`GET /api/health` est un endpoint léger de liveness : il renvoie un statut HTTP 200 et un état minimal des providers, sans détails de base de données, caches ni informations d'apprentissage. Utilise cette URL pour vérifier que Render répond; `GET /api/ready` reste le contrôle plus strict qui confirme que le schéma relationnel est prêt.
+
+Pour brancher UptimeRobot, crée un moniteur HTTP(s) sur `https://<ton-domaine>/api/health`, attends un code 2xx, puis associe un contact d'alerte (courriel ou intégration disponible dans ton compte). Choisis un intervalle compatible avec ton offre et vérifie le moniteur après le premier déploiement. Une alerte liveness confirme seulement que le serveur répond : ajoute un second moniteur sur `/api/ready` si tu veux être averti lorsque le stockage n'est pas prêt.
+
+Les erreurs HTTP non gérées sont consignées en JSON avec l'heure, l'événement, le statut et le type d'erreur. Le message, la pile, les en-têtes, les URL et le corps de requête sont volontairement absents pour éviter d'écrire des secrets dans les logs. Configure les alertes de disponibilité dans UptimeRobot et consulte les journaux Render lors d'une alerte; ne copie pas les secrets dans les règles d'alerte.
