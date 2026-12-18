@@ -3726,7 +3726,7 @@ body {
     display: flex;
     margin-left: auto;
   }
-  .home-links a:not([href="/tester-gratuitement"]):not([href="/login"]) {
+  .home-links a:not([href="/tester-gratuitement"]):not([href="/login"]):not([data-nav-dashboard]) {
     display: none;
   }
   .home-hero { padding-top: 116px; }

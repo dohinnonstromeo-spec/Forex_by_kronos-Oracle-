@@ -24,9 +24,11 @@
   <meta name="twitter:image" content="https://forex-by-kronos-oracle.onrender.com/assets/og-image.png">
   <link rel="stylesheet" href="/assets/styles-nTlncI0E.css">
   <link rel="stylesheet" href="/assets/oracle-extras.css">
+  <link rel="stylesheet" href="/assets/smc-page.css">
 </head>
 <body class="oracle-page">
-  <nav class="oracle-nav">
+  <!-- @chrome:nav:start (généré par scripts/sync-chrome.mjs : ne pas modifier à la main) -->
+  <nav class="oracle-nav" aria-label="Navigation principale">
     <div class="oracle-nav-inner">
       <a href="/" class="oracle-brand">
         <span class="oracle-logo">O</span>
@@ -34,13 +36,17 @@
       </a>
       <div class="oracle-links">
         <a href="/">Accueil</a>
-        <a href="/dashboard" data-cms="global.nav.dashboard">Tableau de bord</a>
+        <a href="/#signaux">Signaux</a>
+        <a href="/indicateur-smc">Indicateur SMC</a>
         <a href="/tester-gratuitement" data-cta-trial data-cms="global.cta.trial">Tester gratuitement</a>
         <a href="/#pricing" data-nav-pricing>Abonnement</a>
-        <a href="/legal.html#risques">Risques</a>
+        <a href="/dashboard" data-nav-dashboard data-cms="global.nav.dashboard" hidden>Tableau de bord</a>
+        <a href="/login" data-nav-login data-cms="global.nav.login">Connexion</a>
+        <a href="/signup" data-nav-signup>Inscription</a>
       </div>
     </div>
   </nav>
+  <!-- @chrome:nav:end -->
 
     <a class="oracle-skip-link" href="#main-content">Aller au contenu principal</a>
   <main id="main-content" class="oracle-main payment-main">
@@ -67,7 +73,13 @@
       <p class="payment-already-active" data-payment-status role="status" aria-live="polite" hidden data-cms="payment.already_active">Ton compte est déjà Premium — accès illimité actif, aucun paiement à refaire.</p>
     </section>
 
-    <section class="payment-methods" aria-label="Modes de paiement" data-payment-form>
+    <section class="payment-checkout" aria-label="Paiement" data-payment-form data-checkout-block>
+      <p class="analysis-subtitle">Total : <strong data-checkout-price="premium_monthly">9,99 €</strong> pour 30 jours d'accès Premium.</p>
+      <button type="button" class="analysis-submit" data-checkout-product="premium_monthly" data-checkout-label="Activer mon Premium" disabled>Bientôt disponible</button>
+      <div class="checkout-message" data-checkout-message role="status" aria-live="polite" hidden></div>
+    </section>
+
+    <section class="payment-methods" aria-label="Modes de paiement" data-payment-form data-legacy-payment>
       <article class="payment-method-card">
         <span class="payment-method-icon" data-icon="smartphone"></span>
         <h2 data-cms="payment.method.mobile.title">Mobile Money</h2>
@@ -90,17 +102,31 @@
       </article>
     </section>
 
-    <section class="payment-note" data-payment-form>
+    <section class="payment-note" data-payment-form data-legacy-payment>
       <span data-cms="payment.note" data-cms-html><strong>Lancement imminent :</strong> les moyens de paiement ouvrent très bientôt. Pour être prévenu(e) dès l'activation ou pour rejoindre l'accès anticipé, écris-nous à <a href="mailto:vdohinnon22@gmail.com">vdohinnon22@gmail.com</a>.</span>
     </section>
   </main>
 
-  <footer class="oracle-footer-lite" data-cms="global.footer.copyright_lite" data-cms-html>
-    © 2026 Oracle Forex · Analyses IA éducatives · <a href="/legal.html#risques">Risque de perte en capital</a> · <a href="mailto:vdohinnon22@gmail.com">Contact</a>.
+  <!-- @chrome:footer:start (généré par scripts/sync-chrome.mjs : ne pas modifier à la main) -->
+  <footer class="home-footer">
+    <div>
+      <strong>ORACLE FOREX</strong>
+      <p data-cms="global.footer.disclaimer">Outils d'analyse éducative. Le trading comporte un risque significatif de perte en capital.</p>
+      <p data-cms="global.footer.copyright_lite" data-cms-html>© 2026 Oracle Forex · Analyses IA éducatives</p>
+    </div>
+    <div>
+      <a href="/indicateur-smc">Indicateur SMC</a>
+      <a href="/legal.html#cgu">CGU</a>
+      <a href="/legal.html#confidentialite">Confidentialité</a>
+      <a href="/legal.html#risques">Risques</a>
+      <a href="mailto:vdohinnon22@gmail.com">Contact</a>
+    </div>
   </footer>
+  <!-- @chrome:footer:end -->
 
   <script src="/assets/oracle-icons.js" defer></script>
   <script src="/assets/auth.js" defer></script>
+  <script src="/assets/payments.js" defer></script>
   <script src="/assets/oracle-chatbot.js" defer></script>
   <script src="/assets/site-content.js" defer></script>
   <script src="/assets/nav-active.js" defer></script>

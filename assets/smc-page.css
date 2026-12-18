@@ -1,0 +1,35 @@
+/* Page « Indicateur SMC » et message de paiement. Complète oracle-extras.css. */
+.smc-main { max-width: 1100px; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+.smc-hero { text-align: center; padding: 2rem 0 1rem; }
+.smc-badges { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: center; margin: 1rem 0 0; padding: 0; list-style: none; }
+.smc-badges li { border: 1px solid rgba(255, 255, 255, .18); border-radius: 999px; padding: .25rem .8rem; font-size: .85rem; opacity: .9; }
+.smc-section { margin-top: 3rem; }
+.smc-section > h2 { margin-bottom: .5rem; }
+.smc-grid { display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); margin-top: 1.25rem; }
+.smc-card { border: 1px solid rgba(255, 255, 255, .12); border-radius: 14px; padding: 1.1rem; background: rgba(255, 255, 255, .03); }
+.smc-card h3 { margin: .75rem 0 .35rem; font-size: 1.05rem; }
+.smc-card p { margin: 0; opacity: .85; line-height: 1.5; }
+.smc-card img { width: 100%; height: auto; border-radius: 10px; display: block; }
+.smc-shots { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); margin-top: 1.25rem; }
+.smc-shots figure { margin: 0; }
+.smc-shots img { width: 100%; height: auto; border-radius: 10px; display: block; }
+.smc-shots figcaption { text-align: center; font-size: .85rem; opacity: .7; margin-top: .4rem; }
+.smc-steps { counter-reset: step; list-style: none; padding: 0; margin: 1.25rem 0 0; display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.smc-steps li { counter-increment: step; border: 1px solid rgba(255, 255, 255, .12); border-radius: 14px; padding: 1.1rem; }
+.smc-steps li::before { content: "0" counter(step); display: block; font-weight: 700; opacity: .6; margin-bottom: .4rem; }
+.smc-compare { display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); margin-top: 1.25rem; }
+.smc-compare ul { margin: .5rem 0 0; padding-left: 1.2rem; line-height: 1.7; }
+.smc-price { max-width: 460px; margin: 1.25rem auto 0; text-align: center; }
+.smc-price strong { font-size: 2.2rem; display: block; margin: .4rem 0; }
+.smc-price label { display: block; text-align: left; margin: 1rem 0 .3rem; font-size: .9rem; }
+.smc-price input { width: 100%; padding: .65rem .8rem; border-radius: 10px; border: 1px solid rgba(255, 255, 255, .2); background: rgba(0, 0, 0, .25); color: inherit; }
+.smc-faq details { border: 1px solid rgba(255, 255, 255, .12); border-radius: 12px; padding: .9rem 1rem; margin-top: .75rem; }
+.smc-faq summary { cursor: pointer; font-weight: 600; }
+.smc-faq p { margin: .6rem 0 0; line-height: 1.55; opacity: .88; }
+[data-checkout-block]:not(.is-active) { display: none; }
+.is-replaced { display: none !important; }
+.payment-checkout { max-width: 560px; margin: 1.5rem auto 0; text-align: center; }
+.checkout-message { margin-top: 1rem; padding: .8rem 1rem; border-radius: 10px; border: 1px solid rgba(255, 255, 255, .2); text-align: left; line-height: 1.5; }
+.checkout-message.is-error { border-color: rgba(255, 99, 99, .6); }
+.checkout-message a { text-decoration: underline; }
+.smc-disclaimer { margin-top: 2rem; text-align: center; font-size: .85rem; opacity: .7; }

@@ -7,7 +7,9 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test --test-concurrency=1 scripts/api-tests.mjs && node scripts/safety-checks.mjs",
+    "chrome": "node scripts/sync-chrome.mjs",
+    "chrome:check": "node scripts/sync-chrome.mjs --check",
+    "test": "node scripts/sync-chrome.mjs --check && node --test --test-concurrency=1 scripts/api-tests.mjs scripts/payments-tests.mjs scripts/chrome-tests.mjs && node scripts/safety-checks.mjs",
     "backtest:styles": "node scripts/backtest-analysis-styles.mjs"
   },
   "dependencies": {

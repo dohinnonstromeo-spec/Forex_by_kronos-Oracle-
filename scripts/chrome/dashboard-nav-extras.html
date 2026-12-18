@@ -1,0 +1,24 @@
+<div class="auth-notif" data-notif-wrap hidden>
+  <button class="auth-notif-bell" type="button" data-notif-bell aria-label="Notifications">
+    <span data-icon="bell" aria-hidden="true"></span><span class="auth-notif-badge" data-notif-badge hidden>0</span>
+  </button>
+  <div class="auth-notif-panel" data-notif-panel role="dialog" aria-label="Centre de notifications" aria-modal="false" hidden>
+    <div class="auth-notif-heading">
+      <div>
+        <p class="auth-notif-eyebrow">Centre de contrôle</p>
+        <p class="auth-notif-title">Activité récente</p>
+      </div>
+      <button class="auth-notif-close" type="button" data-notif-close aria-label="Fermer les notifications">×</button>
+    </div>
+    <p class="auth-notif-device-status" data-push-device-status>Alertes sur cet appareil : vérification...</p>
+    <p class="auth-notif-robot-status" data-notif-robot-status>Diagnostic robot : vérification...</p>
+    <p class="auth-notif-empty" data-notif-empty hidden>Aucun événement pour l'instant.</p>
+    <div data-notif-list aria-live="polite"></div>
+    <div class="auth-notif-actions">
+      <button class="payment-method-button" type="button" data-push-test>Tester sur cet appareil</button>
+      <button class="auth-notif-link" type="button" data-notif-go-trading>Voir le suivi des trades</button>
+    </div>
+    <p class="auth-notif-test-status" data-push-test-status role="status" aria-live="polite"></p>
+  </div>
+</div>
+<button class="auth-logout" type="button" data-logout>Déconnexion</button>

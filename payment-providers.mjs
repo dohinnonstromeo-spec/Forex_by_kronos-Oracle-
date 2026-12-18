@@ -1,0 +1,164 @@
+// Couche de paiement interchangeable.
+//
+// Un « provider » expose toujours la même interface, quel que soit le service de
+// paiement derrière :
+//   name, mode ("manual" | "redirect"), isConfigured()
+//   createCheckout({ order, product, user, returnUrl, callbackUrl })
+//       -> { url, providerRef }                  (mode "redirect")
+//       -> { instructions }                      (mode "manual")
+//   verifyWebhook({ headers, rawBody })
+//       -> { ok, orderId, paid, amount?, providerRef?, error? }
+//
+// Choix du provider avec la variable PAYMENT_PROVIDER :
+//   manual (défaut)  Aucun service externe : la commande est enregistrée et
+//                    l'admin la valide à la main dans /admin-licences.
+//   http             Service de paiement externe par API HTTP/JSON, configuré
+//                    uniquement par variables d'environnement (voir plus bas).
+//                    Les noms de champs sont des valeurs courantes : à vérifier
+//                    avec la documentation de ton service avant la mise en ligne.
+//
+// Pour brancher un service qui ne rentre pas dans le mode « http », il suffit
+// d'ajouter une fonction create…Provider ici et un cas dans resolvePaymentProvider :
+// le reste du site (commandes, licences, activation Premium) ne change pas.
+
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+const DEFAULT_PAID_STATUSES = ["paid", "success", "successful", "completed", "approved", "succeeded"];
+
+function listFromEnv(value, fallback) {
+  const items = String(value || "").split(",").map((item) => item.trim().toLowerCase()).filter(Boolean);
+  return items.length ? items : fallback;
+}
+
+function safeEqualText(a, b) {
+  const left = Buffer.from(String(a));
+  const right = Buffer.from(String(b));
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+export function computeWebhookSignature(secret, rawBody) {
+  return createHmac("sha256", String(secret)).update(rawBody).digest("hex");
+}
+
+// Vérifie une signature HMAC-SHA256 hexadécimale (avec ou sans préfixe "sha256=").
+export function verifyHmacSignature(secret, rawBody, providedSignature) {
+  if (!secret || !providedSignature) return false;
+  const provided = String(providedSignature).trim().replace(/^sha256=/i, "").toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(provided)) return false;
+  return safeEqualText(computeWebhookSignature(secret, rawBody), provided);
+}
+
+function createManualProvider(env) {
+  const contact = String(env.PAYMENT_MANUAL_CONTACT || "https://wa.me/2290197961067").trim();
+  return {
+    name: "manual",
+    mode: "manual",
+    isConfigured: () => true,
+    async createCheckout({ order, product }) {
+      return {
+        instructions: `Commande ${order.id} enregistrée pour « ${product.label} ». Envoie ta preuve de paiement avec ce numéro de commande sur ${contact} : l'accès est activé dès validation.`,
+        contact,
+      };
+    },
+    async verifyWebhook() {
+      return { ok: false, error: "webhook_not_supported" };
+    },
+  };
+}
+
+function firstString(...values) {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+    if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  }
+  return "";
+}
+
+function createHttpProvider(env) {
+  const baseUrl = String(env.PAYMENT_API_BASE_URL || "").trim().replace(/\/+$/, "");
+  const apiKey = String(env.PAYMENT_API_KEY || "").trim();
+  const createPath = String(env.PAYMENT_CREATE_PATH || "/checkout").trim();
+  const authHeader = String(env.PAYMENT_AUTH_HEADER || "Authorization").trim();
+  const authScheme = env.PAYMENT_AUTH_SCHEME === undefined ? "Bearer" : String(env.PAYMENT_AUTH_SCHEME).trim();
+  const webhookSecret = String(env.PAYMENT_WEBHOOK_SECRET || "").trim();
+  const signatureHeader = String(env.PAYMENT_WEBHOOK_SIGNATURE_HEADER || "x-signature").trim().toLowerCase();
+  const paidStatuses = listFromEnv(env.PAYMENT_PAID_STATUSES, DEFAULT_PAID_STATUSES);
+  const timeoutMs = Math.max(2000, Math.min(60_000, Number(env.PAYMENT_TIMEOUT_MS) || 15_000));
+
+  const configured = Boolean(/^https:\/\//i.test(baseUrl) && apiKey && webhookSecret);
+
+  return {
+    name: "http",
+    mode: "redirect",
+    isConfigured: () => configured,
+    async createCheckout({ order, product, user, returnUrl, callbackUrl }) {
+      if (!configured) throw new Error("payment_provider_not_configured");
+      const payload = {
+        amount: order.amount,
+        currency: order.currency,
+        reference: order.id,
+        description: product.label,
+        customer_email: user?.email || "",
+        customer_name: user?.name || "",
+        return_url: returnUrl,
+        callback_url: callbackUrl,
+        metadata: { order_id: order.id, product: order.product },
+      };
+      const headers = { "Content-Type": "application/json", Accept: "application/json" };
+      headers[authHeader] = authScheme ? `${authScheme} ${apiKey}` : apiKey;
+      const response = await fetch(`${baseUrl}${createPath.startsWith("/") ? "" : "/"}${createPath}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      let data = {};
+      try {
+        data = await response.json();
+      } catch {
+        data = {};
+      }
+      if (!response.ok) throw new Error(`payment_provider_http_${response.status}`);
+      const url = firstString(
+        data.checkout_url, data.payment_url, data.url, data.link, data.redirect_url,
+        data.data?.checkout_url, data.data?.payment_url, data.data?.url, data.data?.link,
+      );
+      if (!/^https:\/\//i.test(url)) throw new Error("payment_provider_no_checkout_url");
+      const providerRef = firstString(data.id, data.reference, data.transaction_id, data.data?.id, data.data?.transaction_id);
+      return { url, providerRef };
+    },
+    async verifyWebhook({ headers = {}, rawBody = "" }) {
+      if (!configured) return { ok: false, error: "payment_provider_not_configured" };
+      const signature = headers[signatureHeader];
+      if (!verifyHmacSignature(webhookSecret, rawBody, Array.isArray(signature) ? signature[0] : signature)) {
+        return { ok: false, error: "invalid_signature" };
+      }
+      let body;
+      try {
+        body = JSON.parse(rawBody);
+      } catch {
+        return { ok: false, error: "invalid_json" };
+      }
+      const orderId = firstString(
+        body.reference, body.metadata?.order_id, body.data?.reference, body.data?.metadata?.order_id, body.order_id,
+      );
+      const status = firstString(body.status, body.data?.status, body.event).toLowerCase();
+      const rawAmount = body.amount ?? body.data?.amount;
+      const amount = rawAmount === undefined || rawAmount === null || rawAmount === "" ? null : Number(rawAmount);
+      return {
+        ok: Boolean(orderId),
+        error: orderId ? undefined : "missing_reference",
+        orderId,
+        paid: paidStatuses.includes(status),
+        amount: Number.isFinite(amount) ? amount : null,
+        providerRef: firstString(body.id, body.transaction_id, body.data?.id, body.data?.transaction_id),
+      };
+    },
+  };
+}
+
+export function resolvePaymentProvider(env = {}) {
+  const name = String(env.PAYMENT_PROVIDER || "manual").trim().toLowerCase();
+  if (name === "http") return createHttpProvider(env);
+  return createManualProvider(env);
+}

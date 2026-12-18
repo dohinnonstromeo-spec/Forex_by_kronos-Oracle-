@@ -10,18 +10,24 @@
   <link rel="stylesheet" href="/assets/oracle-extras.css">
 </head>
 <body class="oracle-page auth-page">
-  <nav class="oracle-nav">
+  <!-- @chrome:nav:start (généré par scripts/sync-chrome.mjs : ne pas modifier à la main) -->
+  <nav class="oracle-nav" aria-label="Navigation d'administration">
     <div class="oracle-nav-inner">
       <a href="/" class="oracle-brand">
         <span class="oracle-logo">O</span>
         <span>ORACLE <span class="text-amber-neon">FOREX</span></span>
       </a>
       <div class="oracle-links">
-        <a href="/dashboard">Dashboard</a>
+        <a href="/premium-admin">Accès Premium</a>
+        <a href="/admin-contenu">Contenu du site</a>
+        <a href="/admin-licences">Commandes et licences</a>
         <a href="/admin-health">Santé API</a>
+        <a href="/dashboard">Dashboard</a>
+        <a href="/">Site</a>
       </div>
     </div>
   </nav>
+  <!-- @chrome:nav:end -->
 
     <a class="oracle-skip-link" href="#main-content">Aller au contenu principal</a>
   <main id="main-content" class="oracle-main auth-main">
@@ -29,6 +35,7 @@
       <p class="analysis-kicker">Administration</p>
       <h1 class="analysis-title">Accès Premium manuel</h1>
       <p class="analysis-subtitle"><a href="/admin-contenu" class="payment-method-button is-inline">→ Gestion complète du site (comptes, trading et contenu)</a></p>
+      <p class="analysis-subtitle"><a href="/admin-licences" class="payment-method-button is-inline">→ Commandes et licences MT5 (Indicateur SMC)</a></p>
       <p class="analysis-subtitle">Donne Premium à un testeur sans passer par le paiement. La personne doit d'abord créer un compte.</p>
 
       <form class="auth-form" data-premium-admin-form method="post">
@@ -85,9 +92,11 @@
     </section>
   </main>
 
+  <!-- @chrome:footer:start (généré par scripts/sync-chrome.mjs : ne pas modifier à la main) -->
   <footer class="oracle-footer-lite">
     © 2026 Oracle Forex · Outil interne · <a href="mailto:vdohinnon22@gmail.com">Contact</a>.
   </footer>
+  <!-- @chrome:footer:end -->
 
   <script src="/assets/premium-admin.js" defer></script>
   <script src="/assets/nav-active.js" defer></script>

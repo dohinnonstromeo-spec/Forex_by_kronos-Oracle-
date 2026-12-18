@@ -16,6 +16,7 @@ import {
   isExperimentalAutoAnalysisStyle,
   normalizeAutoAnalysisStyle,
 } from "./strategy-engines.mjs";
+import { createPaymentRoutes, PAYMENT_SCHEMA_STATEMENTS } from "./payments.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const env = await loadEnv(join(root, "secret.dev"));
@@ -441,6 +442,8 @@ async function ensureRelationalTablesImpl() {
       updated_at text NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_auto_trading_status ON auto_trading_accounts(approval_status)`,
+    // Commandes (abonnement Premium, licence SMC) et licences MT5 -- voir payments.mjs.
+    ...PAYMENT_SCHEMA_STATEMENTS,
     `CREATE TABLE IF NOT EXISTS schema_migrations (
       name text PRIMARY KEY,
       applied_at text NOT NULL
@@ -2832,11 +2835,30 @@ async function processScalpForUser(account, credentials, slot, newsRisk = null) 
   }
 }
 
+// Commandes, paiement et licences MT5 (payments.mjs). Le service de paiement se
+// choisit avec PAYMENT_PROVIDER (défaut : manual, validation à la main par l'admin).
+const handlePaymentRoute = createPaymentRoutes({
+  env,
+  sqlRun,
+  sqlGet,
+  sqlAll,
+  ensureTables: ensureRelationalTables,
+  sendJson,
+  readBody,
+  requireAdmin,
+  currentSession,
+  activatePremium: activatePremiumFromPayment,
+  publicOrigin: (req) => String(env.PUBLIC_ORIGIN || "").trim().replace(/\/+$/, "") || requestOrigin(req),
+  log: (scope, message) => logOnce(scope, message),
+});
+
 async function handleApi(req, res, url) {
   const mutatingMethods = new Set(["POST", "PUT", "PATCH", "DELETE"]);
   if (mutatingMethods.has(req.method) && cookieValue(req, "oracle_session") && !isSameOriginRequest(req)) {
     return sendJson(res, 403, { ok: false, error: "csrf_origin_invalid" });
   }
+
+  if (await handlePaymentRoute(req, res, url)) return;
 
 
   if (url.pathname === "/api/signup") {
@@ -10593,6 +10615,32 @@ async function grantPremiumAccess(body = {}) {
   }
 }
 
+// Active (ou prolonge) le Premium d'un membre après un paiement confirmé. Comme
+// grantPremiumAccess, passe par le même magasin de comptes pour que la session en
+// cours voie le changement tout de suite. Un Premium sans date de fin (accès
+// illimité donné à la main) n'est jamais raccourci par un paiement.
+async function activatePremiumFromPayment(userId, days, source = "payment") {
+  const safeDays = Math.max(1, Math.min(730, Math.trunc(Number(days) || 30)));
+  return await withFileLock("auth-store", async () => {
+    const store = await loadAuthStore();
+    const user = store.users.find((item) => item.id === userId);
+    if (!user) throw new Error("user_not_found");
+    const plan = String(user.plan || "").toLowerCase();
+    if (["premium", "prenium"].includes(plan) && !user.premiumUntil) return { unchanged: true };
+    const currentEnd = user.premiumUntil ? new Date(user.premiumUntil).getTime() : 0;
+    const base = Number.isFinite(currentEnd) && currentEnd > Date.now() ? currentEnd : Date.now();
+    user.plan = "premium";
+    user.premiumUntil = new Date(base + safeDays * 24 * 60 * 60 * 1000).toISOString();
+    user.manualPremium = false;
+    user.premiumSource = source;
+    user.updatedAt = new Date().toISOString();
+    user.usage = { date: new Date().toISOString().slice(0, 10), analysis: 0, chat: 0, detection: 0 };
+    await sqlRun("UPDATE users SET plan = ?, premium_until = ?, manual_premium = ?, premium_source = ?, usage = ?, updated_at = ? WHERE id = ?", [user.plan, user.premiumUntil, 0, user.premiumSource, JSON.stringify(user.usage), user.updatedAt, user.id]);
+    await sqlRun("DELETE FROM user_usage WHERE user_id = ?", [user.id]);
+    return { premiumUntil: user.premiumUntil };
+  });
+}
+
 async function revokePremiumAccess(body = {}) {
   try {
     const email = normalizeEmail(body.email);
@@ -13145,6 +13193,9 @@ async function serveStatic(res, pathname, req = null) {
     "/admin-health": "/admin-health.html",
     "/admin": "/premium-admin.html",
     "/admin-contenu": "/admin-contenu.html",
+    "/admin-licences": "/admin-licences.html",
+    "/indicateur-smc": "/indicateur-smc.html",
+    "/smc": "/indicateur-smc.html",
     "/legal": "/legal.html",
     "/cgu": "/legal.html",
     "/confidentialite": "/legal.html",

@@ -194,13 +194,15 @@
     const paymentStatus = document.querySelectorAll("[data-payment-status]");
     const paymentForms = document.querySelectorAll("[data-payment-form]");
     const pricingLinks = document.querySelectorAll("[data-nav-pricing]");
-    if (!loginLinks.length && !dashboardLinks.length && !trialLinks.length && !paymentStatus.length && !paymentForms.length && !pricingLinks.length) return;
+    const signupLinks = document.querySelectorAll("[data-nav-signup]");
+    if (!loginLinks.length && !dashboardLinks.length && !trialLinks.length && !paymentStatus.length && !paymentForms.length && !pricingLinks.length && !signupLinks.length) return;
 
     const me = await fetchJson("/api/me");
     const loggedIn = Boolean(me?.ok);
     const premium = loggedIn && String(me.user?.plan || "").toLowerCase() === "premium";
 
     loginLinks.forEach((el) => { el.hidden = loggedIn; });
+    signupLinks.forEach((el) => { el.hidden = loggedIn; });
     dashboardLinks.forEach((el) => { el.hidden = !loggedIn; });
     trialLinks.forEach((el) => {
       if (premium) el.textContent = "Nouvelle analyse";

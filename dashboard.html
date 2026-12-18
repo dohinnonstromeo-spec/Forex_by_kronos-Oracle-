@@ -15,7 +15,8 @@
   <meta name="robots" content="noindex, nofollow">
 </head>
 <body class="oracle-page auth-page">
-  <nav class="oracle-nav">
+  <!-- @chrome:nav:start (généré par scripts/sync-chrome.mjs : ne pas modifier à la main) -->
+  <nav class="oracle-nav" aria-label="Navigation principale">
     <div class="oracle-nav-inner">
       <a href="/" class="oracle-brand">
         <span class="oracle-logo">O</span>
@@ -23,8 +24,13 @@
       </a>
       <div class="oracle-links">
         <a href="/">Accueil</a>
+        <a href="/#signaux">Signaux</a>
+        <a href="/indicateur-smc">Indicateur SMC</a>
         <a href="/tester-gratuitement" data-cta-trial data-cms="global.cta.trial">Tester gratuitement</a>
-        <a href="/paiement" data-payment-form>S'abonner</a>
+        <a href="/#pricing" data-nav-pricing>Abonnement</a>
+        <a href="/dashboard" data-nav-dashboard data-cms="global.nav.dashboard" hidden>Tableau de bord</a>
+        <a href="/login" data-nav-login data-cms="global.nav.login">Connexion</a>
+        <a href="/signup" data-nav-signup>Inscription</a>
         <div class="auth-notif" data-notif-wrap hidden>
           <button class="auth-notif-bell" type="button" data-notif-bell aria-label="Notifications">
             <span data-icon="bell" aria-hidden="true"></span><span class="auth-notif-badge" data-notif-badge hidden>0</span>
@@ -52,6 +58,7 @@
       </div>
     </div>
   </nav>
+  <!-- @chrome:nav:end -->
 
     <a class="oracle-skip-link" href="#main-content">Aller au contenu principal</a>
   <main id="main-content" class="oracle-main dashboard-main">
@@ -459,9 +466,22 @@
     </div>
   </main>
 
-  <footer class="oracle-footer-lite" data-cms="global.footer.copyright_lite" data-cms-html>
-    © 2026 Oracle Forex · Analyses IA éducatives · <a href="/legal.html#risques">Risque de perte en capital</a> · <a href="mailto:vdohinnon22@gmail.com">Contact</a>.
+  <!-- @chrome:footer:start (généré par scripts/sync-chrome.mjs : ne pas modifier à la main) -->
+  <footer class="home-footer">
+    <div>
+      <strong>ORACLE FOREX</strong>
+      <p data-cms="global.footer.disclaimer">Outils d'analyse éducative. Le trading comporte un risque significatif de perte en capital.</p>
+      <p data-cms="global.footer.copyright_lite" data-cms-html>© 2026 Oracle Forex · Analyses IA éducatives</p>
+    </div>
+    <div>
+      <a href="/indicateur-smc">Indicateur SMC</a>
+      <a href="/legal.html#cgu">CGU</a>
+      <a href="/legal.html#confidentialite">Confidentialité</a>
+      <a href="/legal.html#risques">Risques</a>
+      <a href="mailto:vdohinnon22@gmail.com">Contact</a>
+    </div>
   </footer>
+  <!-- @chrome:footer:end -->
 
   <script src="/assets/oracle-icons.js" defer></script>
   <script src="/assets/oracle-tabs.js" defer></script>

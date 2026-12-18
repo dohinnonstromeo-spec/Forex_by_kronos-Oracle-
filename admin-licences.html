@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#0a0e1a">
+  <title>Commandes et licences MT5 · Oracle Forex</title>
+  <link rel="stylesheet" href="/assets/styles-nTlncI0E.css">
+  <link rel="stylesheet" href="/assets/oracle-extras.css">
+  <link rel="stylesheet" href="/assets/smc-page.css">
+</head>
+<body class="oracle-page">
+  <!-- @chrome:nav:start (généré par scripts/sync-chrome.mjs : ne pas modifier à la main) -->
+  <nav class="oracle-nav" aria-label="Navigation d'administration">
+    <div class="oracle-nav-inner">
+      <a href="/" class="oracle-brand">
+        <span class="oracle-logo">O</span>
+        <span>ORACLE <span class="text-amber-neon">FOREX</span></span>
+      </a>
+      <div class="oracle-links">
+        <a href="/premium-admin">Accès Premium</a>
+        <a href="/admin-contenu">Contenu du site</a>
+        <a href="/admin-licences">Commandes et licences</a>
+        <a href="/admin-health">Santé API</a>
+        <a href="/dashboard">Dashboard</a>
+        <a href="/">Site</a>
+      </div>
+    </div>
+  </nav>
+  <!-- @chrome:nav:end -->
+
+  <main id="main-content" class="oracle-main premium-admin-main">
+    <section class="auth-card premium-admin-card">
+      <p class="analysis-kicker">Administration</p>
+      <h1 class="analysis-title">Commandes et licences MT5</h1>
+      <p class="analysis-subtitle">Valide les paiements reçus à la main, puis renseigne les comptes MT5 et la date d'expiration de chaque licence Advanced SMC Suite. Utilise le même token admin que les autres pages d'administration.</p>
+      <form class="auth-form" data-licence-token-form>
+        <label>Token admin
+          <input name="token" type="password" placeholder="ADMIN_TOKEN" autocomplete="off" required>
+        </label>
+        <button class="analysis-submit" type="submit">Charger</button>
+      </form>
+      <div class="auth-message" data-licence-message role="status" aria-live="polite"></div>
+    </section>
+
+    <section class="auth-card premium-admin-card">
+      <p class="analysis-kicker">Paiements</p>
+      <h2 class="analysis-title">Commandes</h2>
+      <label>Filtrer
+        <select data-order-filter>
+          <option value="">Toutes</option>
+          <option value="pending">En attente</option>
+          <option value="review">À vérifier (montant différent)</option>
+          <option value="paid">Payées</option>
+          <option value="failed">Échouées</option>
+          <option value="cancelled">Annulées</option>
+        </select>
+      </label>
+      <div class="dashboard-history" data-orders></div>
+    </section>
+
+    <section class="auth-card premium-admin-card">
+      <p class="analysis-kicker">Advanced SMC Suite</p>
+      <h2 class="analysis-title">Licences MT5</h2>
+      <form class="auth-form" data-licence-form>
+        <input type="hidden" name="id">
+        <label>Nom du client <input name="customerName" required minlength="2" maxlength="100" autocomplete="off"></label>
+        <label>WhatsApp <input name="whatsapp" type="tel" placeholder="+229 …" autocomplete="off"></label>
+        <label>Compte MT5 n° 1 <input name="account1" inputmode="numeric" pattern="[0-9]{1,15}" autocomplete="off"></label>
+        <label>Compte MT5 n° 2 (facultatif) <input name="account2" inputmode="numeric" pattern="[0-9]{1,15}" autocomplete="off"></label>
+        <label>Date d'expiration <input name="expiresOn" type="date"></label>
+        <label>Email du compte Oracle (facultatif) <input name="userEmail" type="email" autocomplete="off"></label>
+        <label>Statut
+          <select name="status">
+            <option value="draft">Brouillon</option>
+            <option value="delivered">Livrée</option>
+            <option value="disabled">Désactivée</option>
+          </select>
+        </label>
+        <button class="analysis-submit" type="submit" data-licence-save>Enregistrer la licence</button>
+        <button type="button" data-licence-reset>Nouvelle licence</button>
+      </form>
+      <div class="dashboard-history" data-licences></div>
+    </section>
+  </main>
+
+  <!-- @chrome:footer:start (généré par scripts/sync-chrome.mjs : ne pas modifier à la main) -->
+  <footer class="oracle-footer-lite">
+    © 2026 Oracle Forex · Outil interne · <a href="mailto:vdohinnon22@gmail.com">Contact</a>.
+  </footer>
+  <!-- @chrome:footer:end -->
+  <script src="/assets/admin-licences.js" defer></script>
+</body>
+</html>

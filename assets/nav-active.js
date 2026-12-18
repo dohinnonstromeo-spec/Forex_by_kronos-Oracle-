@@ -13,17 +13,29 @@
       if (target) anchorLinks.set(target, link);
       return;
     }
-    let linkPath;
+    let url;
     try {
-      linkPath = new URL(href, location.origin).pathname;
+      url = new URL(href, location.origin);
     } catch {
       return;
     }
-    linkPath = linkPath.replace(/\/index\.html$/, "/").replace(/(.)\/$/, "$1");
+    const linkPath = url.pathname.replace(/\/index\.html$/, "/").replace(/(.)\/$/, "$1");
+    if (url.hash) {
+      // Menu partagé : "/#signaux" pointe vers une section de l'accueil. Sur l'accueil
+      // c'est un lien d'ancre (suivi au défilement) ; ailleurs, c'est un lien vers une
+      // autre page et il n'est jamais marqué comme page courante.
+      if (linkPath === here) {
+        const target = document.getElementById(url.hash.slice(1));
+        if (target) anchorLinks.set(target, link);
+      }
+      return;
+    }
     if (linkPath === here) pathLinks.push(link);
   });
 
-  pathLinks.forEach((link) => link.setAttribute("aria-current", "page"));
+  // Sur une page à sections suivies au défilement (l'accueil), « Accueil » ne doit pas
+  // rester allumé en même temps que la section en cours.
+  if (!anchorLinks.size) pathLinks.forEach((link) => link.setAttribute("aria-current", "page"));
 
   // Scroll-spy for same-page anchor nav (the homepage's #signaux/#intelligence/etc
   // sections) -- highlights whichever section is currently in view as the user scrolls.
