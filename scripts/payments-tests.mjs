@@ -280,3 +280,23 @@ test("routes sans rapport : ignorées par le routeur", async () => {
   const { handled } = await setup().call("GET", "/api/me");
   assert.equal(handled, false);
 });
+
+test("provider iKeePay : variables IKEEPAY_*, clé publique en en-tête, non configuré sans URL", async () => {
+  assert.equal(resolvePaymentProvider({ PAYMENT_PROVIDER: "ikeepay", IKEEPAY_SECRET_KEY: "sk", IKEEPAY_PUBLIC_KEY: "pk" }).isConfigured(), false);
+  const env = { PAYMENT_PROVIDER: "ikeepay", IKEEPAY_API_BASE_URL: "https://api.ikeepay.test", IKEEPAY_SECRET_KEY: "sk", IKEEPAY_PUBLIC_KEY: "pk" };
+  const provider = resolvePaymentProvider(env);
+  assert.equal(provider.name, "ikeepay");
+  assert.equal(provider.isConfigured(), true);
+  const realFetch = globalThis.fetch;
+  let seen;
+  globalThis.fetch = async (url, init) => { seen = { url, init }; return new Response(JSON.stringify({ checkout_url: "https://pay.ikeepay.test/c/1", id: "tx1" }), { status: 200 }); };
+  try {
+    const out = await provider.createCheckout({ order: { id: "o1", amount: 100, currency: "XOF", product: "smc_license" }, product: { label: "SMC" }, user: { email: "a@b.c" }, returnUrl: "https://x.test/r", callbackUrl: "https://x.test/cb" });
+    assert.equal(out.url, "https://pay.ikeepay.test/c/1");
+    assert.equal(seen.init.headers["X-Public-Key"], "pk");
+    assert.equal(seen.init.headers.Authorization, "Bearer sk");
+  } finally { globalThis.fetch = realFetch; }
+  const body = JSON.stringify({ reference: "o1", status: "paid", amount: 100 });
+  const ok = await provider.verifyWebhook({ headers: { "x-signature": computeWebhookSignature("sk", body) }, rawBody: body });
+  assert.equal(ok.ok && ok.paid, true);
+});

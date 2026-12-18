@@ -74,7 +74,7 @@ function firstString(...values) {
   return "";
 }
 
-function createHttpProvider(env) {
+function createHttpProvider(env, { name = "http", extraHeaders = {} } = {}) {
   const baseUrl = String(env.PAYMENT_API_BASE_URL || "").trim().replace(/\/+$/, "");
   const apiKey = String(env.PAYMENT_API_KEY || "").trim();
   const createPath = String(env.PAYMENT_CREATE_PATH || "/checkout").trim();
@@ -88,7 +88,7 @@ function createHttpProvider(env) {
   const configured = Boolean(/^https:\/\//i.test(baseUrl) && apiKey && webhookSecret);
 
   return {
-    name: "http",
+    name,
     mode: "redirect",
     isConfigured: () => configured,
     async createCheckout({ order, product, user, returnUrl, callbackUrl }) {
@@ -105,6 +105,7 @@ function createHttpProvider(env) {
         metadata: { order_id: order.id, product: order.product },
       };
       const headers = { "Content-Type": "application/json", Accept: "application/json" };
+      Object.assign(headers, extraHeaders);
       headers[authHeader] = authScheme ? `${authScheme} ${apiKey}` : apiKey;
       const response = await fetch(`${baseUrl}${createPath.startsWith("/") ? "" : "/"}${createPath}`, {
         method: "POST",
@@ -161,8 +162,34 @@ function createHttpProvider(env) {
   };
 }
 
+// iKeePay : même mécanique que le mode « http », alimentée par les variables IKEEPAY_*.
+//   IKEEPAY_SECRET_KEY   clé secrète (envoyée à l'API, sert aussi à vérifier le webhook)
+//   IKEEPAY_PUBLIC_KEY   clé publique (envoyée en en-tête IKEEPAY_PUBLIC_KEY_HEADER)
+//   IKEEPAY_API_BASE_URL adresse de l'API iKeePay (https://…) : obligatoire
+// Facultatives, à ajuster d'après la doc iKeePay : IKEEPAY_CREATE_PATH, IKEEPAY_AUTH_HEADER,
+// IKEEPAY_AUTH_SCHEME, IKEEPAY_PUBLIC_KEY_HEADER, IKEEPAY_WEBHOOK_SECRET,
+// IKEEPAY_WEBHOOK_SIGNATURE_HEADER, IKEEPAY_PAID_STATUSES, IKEEPAY_TIMEOUT_MS.
+function createIkeepayProvider(env) {
+  const pick = (key) => (env[`IKEEPAY_${key}`] === undefined ? undefined : env[`IKEEPAY_${key}`]);
+  const mapped = {
+    PAYMENT_API_BASE_URL: pick("API_BASE_URL"),
+    PAYMENT_API_KEY: pick("SECRET_KEY"),
+    PAYMENT_WEBHOOK_SECRET: pick("WEBHOOK_SECRET") || pick("SECRET_KEY"),
+    PAYMENT_CREATE_PATH: pick("CREATE_PATH"),
+    PAYMENT_AUTH_HEADER: pick("AUTH_HEADER"),
+    PAYMENT_AUTH_SCHEME: pick("AUTH_SCHEME"),
+    PAYMENT_WEBHOOK_SIGNATURE_HEADER: pick("WEBHOOK_SIGNATURE_HEADER"),
+    PAYMENT_PAID_STATUSES: pick("PAID_STATUSES"),
+    PAYMENT_TIMEOUT_MS: pick("TIMEOUT_MS"),
+  };
+  const publicKey = String(pick("PUBLIC_KEY") || "").trim();
+  const publicHeader = String(pick("PUBLIC_KEY_HEADER") || "X-Public-Key").trim();
+  return createHttpProvider(mapped, { name: "ikeepay", extraHeaders: publicKey ? { [publicHeader]: publicKey } : {} });
+}
+
 export function resolvePaymentProvider(env = {}) {
   const name = String(env.PAYMENT_PROVIDER || "manual").trim().toLowerCase();
+  if (name === "ikeepay") return createIkeepayProvider(env);
   if (name === "http") return createHttpProvider(env);
   return createManualProvider(env);
 }
