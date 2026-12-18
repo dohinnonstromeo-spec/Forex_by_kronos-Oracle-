@@ -17,6 +17,7 @@ import {
   normalizeAutoAnalysisStyle,
 } from "./strategy-engines.mjs";
 import { createPaymentRoutes, PAYMENT_SCHEMA_STATEMENTS } from "./payments.mjs";
+import { configureAdminAudit, listAdminAudit, logAdminAction } from "./admin-audit.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const env = await loadEnv(join(root, "secret.dev"));
@@ -2851,6 +2852,7 @@ const handlePaymentRoute = createPaymentRoutes({
   publicOrigin: (req) => String(env.PUBLIC_ORIGIN || "").trim().replace(/\/+$/, "") || requestOrigin(req),
   log: (scope, message) => logOnce(scope, message),
 });
+configureAdminAudit({ sqlRun, sqlAll });
 
 async function handleApi(req, res, url) {
   const mutatingMethods = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -2932,6 +2934,27 @@ async function handleApi(req, res, url) {
   // never hits the DB directly. Empty object on a site with no overrides yet.
   if (url.pathname === "/api/site-content") {
     sendJson(res, 200, { ok: true, overrides: await getSiteContentOverrides() });
+    return;
+  }
+
+  if (url.pathname === "/api/admin/audit") {
+    if (req.method !== "GET") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+    const admin = await requireAdmin(req);
+    if (!admin.ok) return sendJson(res, admin.status, admin);
+    const rawLimit = url.searchParams.get("limit");
+    const limit = rawLimit === null ? 100 : Number(rawLimit);
+    const before = url.searchParams.get("before");
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+      return sendJson(res, 400, { ok: false, error: "invalid_limit" });
+    }
+    if (before && (!Number.isFinite(Date.parse(before)) || before.length > 40)) {
+      return sendJson(res, 400, { ok: false, error: "invalid_cursor" });
+    }
+    const rows = await listAdminAudit({ limit, before });
+    sendJson(res, 200, { ok: true, entries: rows.map((row) => ({
+      ...row,
+      detail: (() => { try { return JSON.parse(row.detail || "{}"); } catch { return {}; } })(),
+    })) });
     return;
   }
 
@@ -3038,7 +3061,9 @@ async function handleApi(req, res, url) {
     const admin = await requireAdmin(req);
     if (!admin.ok) return sendJson(res, admin.status, admin);
     const body = await readBody(req);
-    sendJson(res, 200, await grantPremiumAccess(body));
+    const result = await grantPremiumAccess(body);
+    if (result.ok) await logAdminAction({ actor: admin.user?.email || "ADMIN_TOKEN (secours)", action: "grant_premium", target: body.email, detail: { days: Number(body.days || body.durationDays || 30) }, ip: req.socket?.remoteAddress });
+    sendJson(res, 200, result);
     return;
   }
 
@@ -3047,7 +3072,9 @@ async function handleApi(req, res, url) {
     const admin = await requireAdmin(req);
     if (!admin.ok) return sendJson(res, admin.status, admin);
     const body = await readBody(req);
-    sendJson(res, 200, await revokePremiumAccess(body));
+    const result = await revokePremiumAccess(body);
+    if (result.ok) await logAdminAction({ actor: admin.user?.email || "ADMIN_TOKEN (secours)", action: "revoke_premium", target: body.email, detail: {}, ip: req.socket?.remoteAddress });
+    sendJson(res, 200, result);
     return;
   }
 
@@ -3077,6 +3104,7 @@ async function handleApi(req, res, url) {
     if (hasCapUpdate) {
       await setAppSetting("trade_daily_order_cap", String(requestedCap));
     }
+    if (hasPausedUpdate || hasCapUpdate) await logAdminAction({ actor: admin.user?.email || "ADMIN_TOKEN (secours)", action: "trading_pause", target: "global", detail: { paused: hasPausedUpdate ? paused : undefined, dailyOrderCap: hasCapUpdate ? requestedCap : undefined }, ip: req.socket?.remoteAddress });
     sendJson(res, 200, { ok: true, paused, dailyCapPerUser: await getTradeDailyOrderCap() });
     return;
   }
@@ -13175,6 +13203,7 @@ async function serveStatic(res, pathname, req = null) {
     return;
   }
   const aliases = {
+    "/admin-console": "/admin-console.html",
     "/analyse": "/analyse.html",
     "/analyse-ia": "/analyse.html",
     "/tester-gratuitement": "/analyse.html",
@@ -13226,7 +13255,7 @@ async function serveStatic(res, pathname, req = null) {
   let file = resolve(rootPath, pathname === "/" ? "index.html" : relativePath);
   const normalizedRoot = rootPath.toLowerCase();
   const normalizedFile = file.toLowerCase();
-  const publicDeniedPath = /^(?:server\.mjs|secret(?:\.[^/\\]*)?|\.env(?:\.[^/\\]*)?|package(?:-lock)?\.json|data[/\\]|scripts[/\\]|server[/\\]|\.git[/\\]|\.github[/\\]|\.codex[/\\]|\.agents[/\\]|node_modules[/\\])/i;
+  const publicDeniedPath = /^(?:server\.mjs|admin-audit\.mjs|secret(?:\.[^/\\]*)?|\.env(?:\.[^/\\]*)?|package(?:-lock)?\.json|data[/\\]|scripts[/\\]|server[/\\]|\.git[/\\]|\.github[/\\]|\.codex[/\\]|\.agents[/\\]|node_modules[/\\])/i;
   // Confirmed live during a review of a just-pushed commit: this used a
   // hardcoded "\\" separator, which only ever matches on Windows. resolve()
   // on the real Linux production host (Render/ubuntu-latest CI) always

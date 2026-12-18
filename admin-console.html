@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Console Kronos · Administration</title>
+  <link rel="stylesheet" href="/assets/admin-console.css">
+  <script src="/assets/admin-console.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar" aria-label="Navigation admin">
+      <a class="brand" href="/admin-console"><span class="brand-mark">K</span><span>KRONOS<small>ADMIN CONSOLE</small></span></a>
+      <nav class="nav">
+        <button class="nav-link active" data-view="overview"><span>◈</span> Vue d’ensemble</button>
+        <button class="nav-link" data-view="members"><span>♙</span> Membres</button>
+        <button class="nav-link" data-view="audit"><span>≋</span> Journal d’audit</button>
+      </nav>
+      <div class="sidebar-foot"><span class="status-dot"></span> Accès administrateur <button id="logout" class="quiet">Verrouiller</button></div>
+    </aside>
+    <main class="main">
+      <header class="topbar"><div><p class="eyebrow">ORACLE FOREX · CONTRÔLE PRIVÉ</p><h1 id="page-title">Vue d’ensemble</h1></div><button id="refresh" class="button secondary">Actualiser</button></header>
+      <section id="auth-panel" class="panel auth-panel" hidden>
+        <h2>Connexion administrateur</h2><p>Utilise ton compte administrateur ou le jeton de secours configuré côté serveur.</p>
+        <form id="auth-form"><label for="admin-token">Jeton de secours</label><input id="admin-token" type="password" autocomplete="current-password" required><button class="button primary">Ouvrir la console</button></form>
+      </section>
+      <div id="notice" role="status" aria-live="polite"></div>
+      <section id="view-overview" class="view">
+        <div class="cards">
+          <article class="metric"><span>Robot</span><strong id="robot-state">Chargement…</strong><small id="robot-copy">État du moteur et du trading</small></article>
+          <article class="metric"><span>Ordres aujourd’hui</span><strong id="orders-today">—</strong><small>Confirmés ou en traitement</small></article>
+          <article class="metric"><span>Plafond journalier / membre</span><strong id="daily-cap">—</strong><small>Limite définie par l’administration</small></article>
+          <article class="metric"><span>Broker</span><strong id="broker-state">—</strong><small>Configuration serveur, aucun secret affiché</small></article>
+        </div>
+        <article class="panel emergency"><div><p class="eyebrow">INTERRUPTEUR D’URGENCE</p><h2 id="pause-title">Trading global</h2><p id="pause-copy">Le statut sera chargé avec les données de contrôle.</p></div><button id="pause-toggle" class="button danger" disabled>Pause d’urgence</button></article>
+        <article class="panel"><div class="section-head"><div><p class="eyebrow">LIVRAISON BROKER</p><h2>Ordres à statut incertain</h2></div><span id="uncertain-count" class="pill">0</span></div><div id="uncertain-orders" class="empty">Aucun ordre à vérifier.</div></article>
+      </section>
+      <section id="view-members" class="view" hidden>
+        <article class="panel"><div class="section-head"><div><p class="eyebrow">COMPTES</p><h2>Répertoire des membres</h2></div><input id="member-search" class="search" type="search" placeholder="Rechercher nom ou email" aria-label="Rechercher un membre"></div><div class="table-wrap"><table><thead><tr><th>Membre</th><th>Offre</th><th>Inscription</th><th></th></tr></thead><tbody id="members-list"><tr><td colspan="4" class="empty">Chargement…</td></tr></tbody></table></div></article>
+        <article id="member-detail" class="panel detail" hidden><div class="section-head"><div><p class="eyebrow">FICHE MEMBRE</p><h2 id="detail-name">—</h2><p id="detail-email"></p></div><button id="close-detail" class="button secondary">Fermer</button></div><div id="detail-metrics" class="cards compact"></div><div class="member-actions"><label>Durée du Premium (jours)<input id="premium-days" type="number" min="1" max="730" value="30"></label><button id="grant-premium" class="button primary">Accorder le Premium</button><button id="revoke-premium" class="button danger">Retirer le Premium</button></div></article>
+      </section>
+      <section id="view-audit" class="view" hidden>
+        <article class="panel"><div class="section-head"><div><p class="eyebrow">TRAÇABILITÉ</p><h2>Journal d’audit</h2></div><button id="audit-refresh" class="button secondary">Recharger</button></div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Administrateur</th><th>Action</th><th>Cible</th><th>Détails</th><th>IP</th></tr></thead><tbody id="audit-list"><tr><td colspan="6" class="empty">Chargement…</td></tr></tbody></table></div></article>
+      </section>
+      <footer>Oracle Forex · Console réservée aux administrateurs · <a href="/">Retour au site</a></footer>
+    </main>
+  </div>
+</body>
+</html>

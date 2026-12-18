@@ -272,6 +272,41 @@ test("admin: grant-premium then revoke-premium work with the real token", { skip
   assert.equal(revoked.data.user.plan, "free");
 });
 
+test("admin audit: access is protected, input is validated, and premium/pause actions are recorded", { skip: !hasSecrets && "needs secret.dev" }, async () => {
+  resetRateLimits();
+  const denied = await fetch(`${BASE}/api/admin/audit`);
+  assert.equal(denied.status, 403);
+  const invalid = await fetch(`${BASE}/api/admin/audit?limit=999`, { headers: { "X-Admin-Token": ADMIN_TOKEN } });
+  assert.equal(invalid.status, 400);
+  assert.equal((await invalid.json()).error, "invalid_limit");
+
+  const email = uniqueEmail("apitest_audit");
+  await postJson("/api/signup", { name: "Audit test", email, password: "CorrectPass123!" });
+  await postJson("/api/admin/grant-premium", { email, days: 12 }, { "X-Admin-Token": ADMIN_TOKEN });
+  await postJson("/api/admin/revoke-premium", { email }, { "X-Admin-Token": ADMIN_TOKEN });
+  const pause = await postJson("/api/admin/trading-pause", { paused: true }, { "X-Admin-Token": ADMIN_TOKEN });
+  assert.equal(pause.status, 200);
+  const audit = await fetch(`${BASE}/api/admin/audit?limit=20`, { headers: { "X-Admin-Token": ADMIN_TOKEN } });
+  const data = await audit.json();
+  assert.equal(audit.status, 200);
+  assert.ok(data.entries.some((entry) => entry.action === "grant_premium" && entry.target === email));
+  assert.ok(data.entries.some((entry) => entry.action === "revoke_premium" && entry.target === email));
+  assert.ok(data.entries.some((entry) => entry.action === "trading_pause" && entry.detail.paused === true));
+  assert.ok(data.entries.every((entry) => entry.actor && entry.at && entry.ip));
+  const resume = await postJson("/api/admin/trading-pause", { paused: false }, { "X-Admin-Token": ADMIN_TOKEN });
+  assert.equal(resume.status, 200);
+});
+
+test("admin console: page and first-party assets are served, internal source stays private", async () => {
+  const page = await fetch(`${BASE}/admin-console`);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /assets\/admin-console\.js/);
+  const script = await fetch(`${BASE}/assets/admin-console.js`);
+  assert.equal(script.status, 200);
+  assert.match(script.headers.get("content-security-policy") || "", /script-src 'self'/);
+  assert.equal((await fetch(`${BASE}/admin-audit.mjs`)).status, 404);
+});
+
 test("admin: member detail returns safe account telemetry", { skip: !hasSecrets && "needs secret.dev" }, async () => {
   resetRateLimits();
   const email = uniqueEmail("apitest_member_detail");
