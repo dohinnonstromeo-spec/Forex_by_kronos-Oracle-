@@ -934,6 +934,35 @@ test("premium user can prepare an order from a fresh analysis", { skip: !hasSecr
   assert.ok(ordersData.orders.some((order) => order.analysisId === analysisId && order.status === "PENDING_CONFIRMATION"));
 });
 
+test("emergency trading pause blocks new manual and automatic order execution", { skip: !hasSecrets && "needs secret.dev" }, async () => {
+  resetRateLimits();
+  const email = uniqueEmail("apitest_trade_emergency_pause");
+  const signupRes = await fetch(`${BASE}/api/signup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "ApiTest", email, password: "CorrectPass123!" }),
+  });
+  const cookie = signupRes.headers.get("set-cookie");
+  await postJson("/api/admin/grant-premium", { email }, { "X-Admin-Token": ADMIN_TOKEN });
+  const connected = await postJson("/api/auto-trade/broker/connect", { token: "mock-token", accountId: "mock-account", region: "london", slot: "demo" }, { Cookie: cookie });
+  assert.equal(connected.status, 200);
+  const analysisId = seedOpenAnalysis(email);
+  const prepared = await postJson("/api/trade/prepare", { analysisId }, { Cookie: cookie });
+  assert.equal(prepared.status, 200);
+  const pause = await postJson("/api/admin/trading-pause", { paused: true }, { "X-Admin-Token": ADMIN_TOKEN });
+  assert.equal(pause.status, 200);
+  try {
+    const blocked = await postJson("/api/trade/confirm", { orderId: prepared.data.order.id, volume: 0.01, brokerSlot: "demo" }, { Cookie: cookie });
+    assert.equal(blocked.status, 423);
+    assert.equal(blocked.data.error, "trading_paused");
+    const source = readFileSync(join(root, "server.mjs"), "utf8");
+    assert.match(source, /async function runAutoTradeTick\(\)[\s\S]*?getAppSetting\("trading_paused", "false"\)[\s\S]*?if \(globallyPaused\)\s*\{/);
+    assert.match(source, /async function runScalpTradingTick\(\)[\s\S]*?getAppSetting\("trading_paused", "false"\)\) === "true"\) return/);
+  } finally {
+    await postJson("/api/admin/trading-pause", { paused: false }, { "X-Admin-Token": ADMIN_TOKEN });
+  }
+});
+
 test("trade prepare is single-flight under concurrent requests", { skip: !hasSecrets && "needs secret.dev" }, async () => {
   resetRateLimits();
   const email = uniqueEmail("apitest_trade_double_prepare");
