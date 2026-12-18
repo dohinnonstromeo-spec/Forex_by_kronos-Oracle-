@@ -813,7 +813,7 @@ test("admin site-content registry rejects anonymous access", async () => {
 
 test("site-content rich text is sanitized before returning public overrides", { skip: !hasSecrets && "needs secret.dev" }, async () => {
   const key = "legal.mentions.placeholder";
-  const payload = `<strong>Safe</strong><script>alert(1)</script><img src=x onerror=alert(2)><a href="javascript:alert(3)">bad</a><a href="//evil.example">external</a><a href="/safe">local</a>`;
+  const payload = `<strong>Safe</strong><script>alert(1)</script><img src=x onerror=alert(2)><a href="javascript:alert(3)">bad</a><a href="//evil.example">external</a><a href="/safe">local</a><span class='ok" onmouseover="alert(4)'>class</span>`;
 
   const setRes = await postJson(
     "/api/admin/site-content/set",
@@ -830,6 +830,7 @@ test("site-content rich text is sanitized before returning public overrides", { 
   assert.match(publicData.overrides[key] || "", /<strong>Safe<\/strong>/);
   assert.doesNotMatch(publicData.overrides[key] || "", /script|onerror|javascript:|href="\/\/evil\.example"/i);
   assert.match(publicData.overrides[key] || "", /href="\/safe"/i);
+  assert.doesNotMatch(publicData.overrides[key] || "", /onmouseover|class="ok"/i);
 
   await postJson(
     "/api/admin/site-content/reset",

@@ -964,25 +964,36 @@ const SITE_CONTENT_KEYS = new Set(SITE_CONTENT_REGISTRY.map((entry) => entry.key
 // handlers, no javascript: URLs.
 function sanitizeRichContent(html) {
   const ALLOWED_TAGS = new Set(["br", "strong", "b", "em", "i", "a", "span", "small"]);
-  return String(html)
-    .replace(/<script[\s\S]*?<\/script>/gi, "")
-    .replace(/<\/?([a-z0-9]+)([^>]*)>/gi, (match, tag, attrs) => {
-      const lowerTag = tag.toLowerCase();
-      if (!ALLOWED_TAGS.has(lowerTag)) return "";
-      const closing = match.startsWith("</");
-      if (closing) return `</${lowerTag}>`;
-      let safeAttrs = "";
-      if (lowerTag === "a") {
-        const href = attrs.match(/href\s*=\s*"([^"]*)"/i)?.[1] || attrs.match(/href\s*=\s*'([^']*)'/i)?.[1];
-        if (href && /^(?:https?:\/\/|mailto:|\/(?!\/))/i.test(href.trim())) safeAttrs += ` href="${href.replace(/"/g, "&quot;")}"`;
-        if (/target\s*=\s*["']_blank["']/i.test(attrs)) safeAttrs += ` target="_blank" rel="noopener"`;
-      }
-      if (lowerTag === "span") {
-        const cls = attrs.match(/class\s*=\s*"([^"]*)"/i)?.[1];
-        if (cls) safeAttrs += ` class="${cls.replace(/"/g, "&quot;")}"`;
-      }
-      return `<${lowerTag}${safeAttrs}>`;
-    });
+  const escapeText = (value) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const input = String(html).replace(/<(script|style|iframe|object|svg|math)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
+  let output = "";
+  let cursor = 0;
+  for (const match of input.matchAll(/<[^>]*>/g)) {
+    const token = match[0];
+    const index = match.index;
+    output += escapeText(input.slice(cursor, index));
+    cursor = index + token.length;
+    const parsed = token.match(/^<\s*(\/?)\s*([a-z][a-z0-9]*)\b([^>]*)>$/i);
+    if (!parsed) { output += escapeText(token); continue; }
+    const [, closing, rawTag, attrs] = parsed;
+    const tag = rawTag.toLowerCase();
+    if (!ALLOWED_TAGS.has(tag)) continue;
+    if (closing) { if (tag !== "br") output += `</${tag}>`; continue; }
+    let safeAttrs = "";
+    if (tag === "a") {
+      const href = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+      const value = (href?.[1] ?? href?.[2] ?? "").trim();
+      if (value && /^(?:https?:\/\/|mailto:|\/(?!\/))/i.test(value)) safeAttrs += ` href="${escapeText(value).replaceAll('"', "&quot;")}"`;
+      if (/\btarget\s*=\s*["']_blank["']/i.test(attrs)) safeAttrs += ` target="_blank" rel="noopener"`;
+    }
+    if (tag === "span") {
+      const cls = attrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+      const tokens = (cls?.[1] ?? cls?.[2] ?? "").split(/\s+/).filter((name) => /^[a-z0-9_-]{1,40}$/i.test(name));
+      if (tokens.length) safeAttrs += ` class="${tokens.join(" ")}"`;
+    }
+    output += `<${tag}${safeAttrs}${tag === "br" ? "/>" : ">"}`;
+  }
+  return output + escapeText(input.slice(cursor));
 }
 
 let siteContentCache = { value: null, expiresAt: 0 };
