@@ -23,7 +23,7 @@ import { readFileSync, existsSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { createHmac } from "node:crypto";
+import { createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 import { createServer as createNetServer } from "node:net";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -224,6 +224,26 @@ test("login: correct credentials succeed", async () => {
   const { status, data } = await postJson("/api/login", { email, password: "CorrectPass123!" });
   assert.equal(status, 200);
   assert.equal(data.ok, true);
+});
+
+test("login: successful authentication upgrades a legacy PBKDF2 hash", async () => {
+  resetRateLimits();
+  const email = uniqueEmail("apitest_legacy_hash");
+  const password = "CorrectPass123!";
+  await postJson("/api/signup", { name: "ApiTest", email, password });
+  const salt = randomBytes(16).toString("hex");
+  const legacyHash = pbkdf2Sync(password, salt, 120000, 32, "sha256").toString("hex");
+  const db = new DatabaseSync(dbPath);
+  db.prepare("UPDATE users SET password_hash = ? WHERE email = ?").run(`pbkdf2_sha256$120000$${salt}$${legacyHash}`, email);
+  db.close();
+
+  const { status, data } = await postJson("/api/login", { email, password });
+  assert.equal(status, 200);
+  assert.equal(data.ok, true);
+  const verifyDb = new DatabaseSync(dbPath, { timeout: 10000 });
+  const stored = verifyDb.prepare("SELECT password_hash FROM users WHERE email = ?").get(email)?.password_hash;
+  verifyDb.close();
+  assert.match(stored, /^pbkdf2_sha256\$600000\$/);
 });
 
 test("login: wrong password is rejected", async () => {

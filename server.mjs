@@ -10400,6 +10400,15 @@ async function loginUser(body = {}, req = null) {
         if (req) await registerLoginFailure(req, email);
         return { ok: false, error: "Email ou mot de passe incorrect." };
       }
+      const storedIterations = Number(String(user.passwordHash || "").split("$")[1]);
+      if (Number.isFinite(storedIterations) && storedIterations < 600000) {
+        user.passwordHash = hashPassword(password);
+        user.updatedAt = new Date().toISOString();
+        const passwordSaved = await persistUserPassword(user);
+        if (authPersistenceRequired() && passwordSaved.persisted !== "supabase") {
+          return { ok: false, error: "Persistance Supabase indisponible. Réessaie dans quelques secondes." };
+        }
+      }
       if (req) await clearLoginAttempts(req, email);
       const session = createSession(user.id, user.role);
       store.sessions = store.sessions.filter((item) => item.userId !== user.id || new Date(item.expiresAt).getTime() > Date.now());
@@ -10974,8 +10983,8 @@ function normalizeAdminToken(value = "") {
 
 function hashPassword(password) {
   const salt = randomBytes(16).toString("hex");
-  const hash = pbkdf2Sync(password, salt, 120000, 32, "sha256").toString("hex");
-  return `pbkdf2_sha256$120000$${salt}$${hash}`;
+  const hash = pbkdf2Sync(password, salt, 600000, 32, "sha256").toString("hex");
+  return `pbkdf2_sha256$600000$${salt}$${hash}`;
 }
 
 function verifyPassword(password, stored = "") {
