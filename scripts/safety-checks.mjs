@@ -15,12 +15,12 @@ import {
   isExperimentalAutoAnalysisStyle,
   normalizeAutoAnalysisStyle,
 } from "../strategy-engines.mjs";
+import { assessAnalysisDataReliability, buildPricePayload, isLivePriceSource, isUsableLivePrice, qualityGateLivePriceChecks as qualityGateLivePriceChecksShared, validateTradeLevels as sharedValidateTradeLevels } from "../trading-safety.mjs";
+const qualityGateLivePriceChecks = qualityGateLivePriceChecksShared;
 
 // Standalone on purpose, same reason as scripts/backtest.mjs: importing server.mjs
-// starts a real HTTP server as a side effect. The functions below are copied from
-// server.mjs, not imported -- if you change validateTradeLevels, pricePayload,
-// assessAnalysisDataReliability, or buildQualityGate there, update the matching copy
-// here too, then run `node scripts/safety-checks.mjs` to confirm nothing regressed.
+// starts a real HTTP server as a side effect. Safety helpers are imported from the
+// same module as the live server so these checks exercise production code.
 //
 // This is a targeted regression net for this one bug class, not a general test
 // suite -- it doesn't replace live verification against the real running server.
@@ -39,82 +39,16 @@ function levelTolerance(pair = "", strategy = "") {
   if (/XAU/i.test(pair)) return scalp ? 0.006 : 0.018;
   return scalp ? 0.0015 : 0.0035;
 }
-function isLivePriceSource(source = "") {
-  return ["twelve_data", "massive", "alpha_vantage", "coinbase", "stooq", "binance", "yahoo"].includes(source);
-}
-
 // Copy of pricePayload() from server.mjs.
 function pricePayload(symbol, value, source, error, options = {}) {
-  const open = options.open ?? true;
-  const live = isLivePriceSource(source);
-  const stale = options.stale ?? (!live || !open);
-  const reliability = options.reliability ?? (live ? 85 : 20);
-  return {
-    ...value,
-    source,
-    error,
-    open,
-    stale,
-    reliability,
-    trustworthy: Boolean(open && !stale && live && reliability >= 70),
-    // Preserve the incoming value's own asOf (a reused cached object) instead of
-    // always stamping "now" -- see the matching comment in server.mjs for the bug
-    // this closes (a cached price's freshness clock resetting on every reuse,
-    // letting a fetched-once price freeze indefinitely under real traffic).
-    asOf: value?.asOf || new Date().toISOString(),
-  };
+  return buildPricePayload(value, source, error, options);
 }
 
-// Copy of isUsableLivePrice() from server.mjs.
-function isUsableLivePrice(price) {
-  if (typeof price?.trustworthy === "boolean") return price.trustworthy;
-  return Boolean(price?.open && !price.stale && isLivePriceSource(price.source) && Number(price.reliability || 0) >= 70);
+function validateTradeLevels(input) {
+  return sharedValidateTradeLevels(input, { isScalpingStrategy, riskProfile, rewardRisk, executionCostBuffer, inspectSuspiciousLevels, levelTolerance });
 }
 
-// Copy of validateTradeLevels() from server.mjs.
-function validateTradeLevels({ direction, entry, sl, tp, live, liveUsable, pair, strategy, risk }) {
-  if (![entry, sl, tp].every(Number.isFinite)) return { valid: false, score: 0, reason: "Niveaux numériques invalides." };
-  const buy = direction === "ACHAT";
-  if (buy && !(sl < entry && tp > entry)) return { valid: false, score: 20, reason: "Pour un achat, SL doit être sous l'entrée et TP au-dessus." };
-  if (!buy && !(sl > entry && tp < entry)) return { valid: false, score: 20, reason: "Pour une vente, SL doit être au-dessus de l'entrée et TP sous l'entrée." };
-  const rr = rewardRisk(direction, entry, sl, tp);
-  const profile = riskProfile(risk);
-  const minRr = isScalpingStrategy(strategy) ? 0.75 : profile.percent <= 0.5 ? 1.0 : 1.2;
-  if (!Number.isFinite(rr) || rr < minRr) return { valid: false, score: 35, reason: `R/R trop faible.` };
-  const riskDistance = Math.abs(entry - sl);
-  const executionBuffer = executionCostBuffer(pair, strategy);
-  if (riskDistance < executionBuffer * 3) return { valid: false, score: 30, reason: `SL trop serré.` };
-  const suspicious = inspectSuspiciousLevels({ direction, entry, sl, tp1: tp, rr, pair });
-  if (suspicious.risky) return { valid: false, score: 28, reason: `Trade risqué: ${suspicious.reason}` };
-  if (!Number.isFinite(live) || !liveUsable) {
-    return { valid: false, score: 30, reason: "Prix live indisponible ou non fiable: niveaux non vérifiables contre le marché réel." };
-  }
-  const distance = Math.abs(entry - live) / Math.max(Math.abs(live), 1);
-  const tolerance = levelTolerance(pair, strategy);
-  // Kept in sync with server.mjs's validateTradeLevels -- the old two-tier
-  // "strict vs soft" split let entries up to 2x tolerance away from live still
-  // validate (reported live: gold entry ~4200 vs live 4300, 2.33% off, still
-  // valid:true). Any distance beyond tolerance blocks now, no soft zone.
-  if (distance > tolerance) {
-    return { valid: false, score: 32, reason: `Entrée trop éloignée du prix live (${(distance * 100).toFixed(2)}%).` };
-  }
-  return { valid: true, score: Math.max(55, Math.min(100, Math.round(55 + rr * 12))), reason: "Niveaux cohérents avec direction, R/R et prix live." };
-}
-
-// Copy of assessAnalysisDataReliability()'s live-price scoring, from server.mjs.
-function liveScoreContribution(livePrice) {
-  return isUsableLivePrice(livePrice) ? 24 : 0;
-}
-
-// Copy of buildQualityGate()'s hasLivePrice + the checks it gates, from server.mjs.
-function qualityGateLivePriceChecks({ meta, quickMode }) {
-  const hasLivePrice = Boolean(meta.liveUsable);
-  return {
-    prixLive: hasLivePrice,
-    historique: quickMode && hasLivePrice ? true : meta.technicalSnapshot?.valid !== false,
-    dangerThreshold: quickMode && hasLivePrice ? 92 : 65,
-  };
-}
+// Shared quality gate from trading-safety.mjs()'s hasLivePrice + the checks it gates, from server.mjs.
 
 let pass = 0, fail = 0;
 function check(label, cond, extra) {
@@ -222,8 +156,8 @@ check("re-merging a cache-read history preserves the original fetch time", reRea
 
 console.log("\n=== assessAnalysisDataReliability: no partial credit for a fake-but-finite price ===");
 
-check("fake/stale price contributes 0 (not partial credit)", liveScoreContribution(staleFallback) === 0);
-check("real trustworthy price contributes full 24", liveScoreContribution(realLive) === 24);
+check("fake/stale price contributes 0 (not partial credit)", assessAnalysisDataReliability({ livePrice: staleFallback }).score === 62);
+check("real trustworthy price contributes full 24", assessAnalysisDataReliability({ livePrice: realLive }).score === 86);
 
 console.log("\n=== buildQualityGate: quick-mode leniency requires a genuinely trustworthy price ===");
 

@@ -18,6 +18,7 @@ import {
 } from "./strategy-engines.mjs";
 import { createPaymentRoutes, PAYMENT_SCHEMA_STATEMENTS } from "./payments.mjs";
 import { configureAdminAudit, listAdminAudit, logAdminAction } from "./admin-audit.mjs";
+import { assessAnalysisDataReliability as sharedAssessAnalysisDataReliability, buildPricePayload, isLivePriceSource, isUsableLivePrice, qualityGateLivePriceChecks, validateTradeLevels as sharedValidateTradeLevels } from "./trading-safety.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const env = await loadEnv(join(root, "secret.dev"));
@@ -6858,53 +6859,7 @@ function withMarketMeta(prices, source, error) {
 
 function pricePayload(symbol, value, source, error, options = {}) {
   const open = MOCK_MARKET_DATA ? true : isSymbolOpen(symbol);
-  const live = isLivePriceSource(source);
-  const stale = options.stale ?? (!live || !open);
-  const reliability = options.reliability ?? (live ? 85 : 20);
-  return {
-    ...value,
-    source,
-    error,
-    open,
-    stale,
-    reliability,
-    // Computed once, here, at the one place every price object is constructed --
-    // rather than every consumer separately deciding whether to trust `.price`
-    // (three real bugs this session came from exactly that: a stale/fallback price
-    // is still a finite number, and Number.isFinite() alone can't tell it apart from
-    // a real one). Anything that only wants to trade/validate against a real live
-    // price should check `.trustworthy`, not just `Number.isFinite(price.price)`.
-    // See scripts/safety-checks.mjs for the regression tests covering this.
-    trustworthy: Boolean(open && !stale && live && reliability >= 70),
-    assetClass: assetClass(symbol),
-    // The actual root cause behind repeated "entry way off the real market" reports:
-    // this used to be unconditionally `new Date().toISOString()`, including in
-    // fetchBestPrice's cache-reuse branch (`pricePayload(symbol, cached, ...)`).
-    // That branch exists specifically to skip a real provider call when the cached
-    // value is still within its TTL -- but stamping a fresh `asOf` on every reuse
-    // resets the freshness clock every time, so isRecentCache() never sees the cache
-    // age past its TTL and a real re-fetch never happens again. A price fetched once
-    // could freeze forever, silently, while every response still claimed
-    // `stale:false, trustworthy:true` because those flags were computed from the same
-    // wrong "now" timestamp. Preserving the incoming value's own `asOf` when it has
-    // one (a reused cached object) and only stamping a new one for genuinely fresh
-    // provider data (which never carries `.asOf` itself, see fetchTwelveDataPrice
-    // etc.) makes the cache actually expire on schedule.
-    asOf: value?.asOf || new Date().toISOString(),
-  };
-}
-
-function isLivePriceSource(source = "") {
-  return ["twelve_data", "massive", "alpha_vantage", "coinbase", "stooq", "binance", "yahoo"].includes(source);
-}
-
-function isUsableLivePrice(price) {
-  // price.trustworthy (set once in pricePayload()) is the same computation; recomputed
-  // here too as a fallback for any price-shaped object that didn't go through
-  // pricePayload (e.g. a manually constructed test fixture), so this still works
-  // standalone.
-  if (typeof price?.trustworthy === "boolean") return price.trustworthy;
-  return Boolean(price?.open && !price.stale && isLivePriceSource(price.source) && Number(price.reliability || 0) >= 70);
+  return buildPricePayload(value, source, error, { ...options, open, assetClass: assetClass(symbol) });
 }
 
 function marketStatus(now = new Date()) {
@@ -8874,33 +8829,8 @@ function computeDangerScore({ meta = {}, validation = {}, levelCheck = {}, rr = 
   };
 }
 
-function assessAnalysisDataReliability({ livePrice = {}, technicalSnapshot = {}, multiTimeframe = [], hasChartImages = false }) {
-  const blockers = [];
-  let score = hasChartImages ? 76 : 62;
-  // Was two separate +12 checks: one for "is livePrice.price a finite number" and
-  // one for "is the source live and not stale". A stale hardcoded emergency fallback
-  // (see fallbackPrices) is a finite number, so it earned the first +12 on data that
-  // was never actually live -- partial credit for a fake price. isUsableLivePrice()
-  // is the same all-or-nothing gate validateTradeLevels now uses; using it here too
-  // means this score can't be inflated by data that wouldn't pass trade validation.
-  if (isUsableLivePrice(livePrice)) score += 24;
-  else blockers.push(Number.isFinite(Number(livePrice?.price)) ? "prix non-live, différé ou peu fiable" : "prix live absent");
-  if (technicalSnapshot?.valid) score += 16;
-  else blockers.push("snapshot technique faible");
-  if (Number(technicalSnapshot?.bars || 0) >= 50) score += 8;
-  else blockers.push(`${Number(technicalSnapshot?.bars || 0)} bougies`);
-  if (technicalSnapshot?.stale) {
-    score -= 18;
-    blockers.push("historique différé");
-  }
-  const usableMtf = multiTimeframe.filter((item) => item && item.trend && !/indisponible|n\/a/i.test(String(item.trend)));
-  if (usableMtf.length >= 2) score += 8;
-  score = Math.max(0, Math.min(100, Math.round(score)));
-  return {
-    score,
-    grade: score >= 85 ? "A" : score >= 70 ? "B" : score >= 55 ? "C" : "D",
-    blockers,
-  };
+function assessAnalysisDataReliability(options) {
+  return sharedAssessAnalysisDataReliability(options);
 }
 
 function analyzeMultiTimeframeConsensus(items = []) {
@@ -8931,7 +8861,8 @@ function buildQualityGate({ meta = {}, validation = {}, levelCheck = {}, danger 
   // specific leniency was never independently exploitable end to end -- but it was
   // still wrong to report, and worth closing directly rather than depending on that
   // other check alone.
-  const hasLivePrice = Boolean(meta.liveUsable);
+  const livePriceGate = qualityGateLivePriceChecks({ meta, quickMode });
+  const hasLivePrice = livePriceGate.prixLive;
   const checks = [
     {
       name: "Prix live",
@@ -8970,7 +8901,7 @@ function buildQualityGate({ meta = {}, validation = {}, levelCheck = {}, danger 
     },
     {
       name: "Danger",
-      ok: quickMode && hasLivePrice ? Number(danger.score || 0) < 92 : Number(danger.score || 0) < 65,
+      ok: Number(danger.score || 0) < livePriceGate.dangerThreshold,
       detail: quickMode && hasLivePrice ? `${Number(danger.score || 0)}% · tolérance rapide` : `${Number(danger.score || 0)}%`,
     },
     {
@@ -9373,64 +9304,8 @@ function assessImageQuality(images) {
   return { score, reason, images: images.length };
 }
 
-function validateTradeLevels({ direction, entry, sl, tp, live, liveUsable, pair, strategy, risk }) {
-  if (![entry, sl, tp].every(Number.isFinite)) return { valid: false, score: 0, reason: "Niveaux numériques invalides." };
-  const buy = direction === "ACHAT";
-  if (buy && !(sl < entry && tp > entry)) return { valid: false, score: 20, reason: "Pour un achat, SL doit être sous l'entrée et TP au-dessus." };
-  if (!buy && !(sl > entry && tp < entry)) return { valid: false, score: 20, reason: "Pour une vente, SL doit être au-dessus de l'entrée et TP sous l'entrée." };
-  const rr = rewardRisk(direction, entry, sl, tp);
-  const profile = riskProfile(risk);
-  const minRr = isScalpingStrategy(strategy) ? 0.75 : profile.percent <= 0.5 ? 1.0 : 1.2;
-  if (!Number.isFinite(rr) || rr < minRr) return { valid: false, score: 35, reason: `R/R trop faible (${Number.isFinite(rr) ? rr.toFixed(1) : "n/a"}).` };
-  const riskDistance = Math.abs(entry - sl);
-  const executionBuffer = executionCostBuffer(pair, strategy);
-  if (riskDistance < executionBuffer * 3) {
-    return {
-      valid: false,
-      score: 30,
-      reason: `SL trop serré après spread/slippage estimé (${formatLevel(riskDistance, pair)} < ${formatLevel(executionBuffer * 3, pair)}).`,
-    };
-  }
-  const suspicious = inspectSuspiciousLevels({ direction, entry, sl, tp1: tp, rr, pair });
-  if (suspicious.risky) return { valid: false, score: 28, reason: `Trade risqué: ${suspicious.reason}` };
-  // Confirmed live: this used to be `if (Number.isFinite(live)) { ...distance check... }`
-  // with no else -- when live was NOT finite (a momentary price-feed hiccup), the whole
-  // distance check was skipped and execution fell through to `valid: true` at the
-  // bottom, silently approving the AI's entry regardless of how far from reality it
-  // was. That's the one gap that can let a >2x-tolerance miss (e.g. a vision misread
-  // of a chart's price scale) straight through: every other check here (R/R, SL
-  // distance, suspicious levels) has nothing to say about "is this price real."
-  // Failing closed instead: no live price to check against means the trade isn't
-  // validated, full stop, same as every other "can't verify, don't ship it" gate in
-  // this pipeline (see apiOnlyNoSignalReason's "Prix live absent" case).
-  //
-  // Checking liveUsable (not just Number.isFinite(live)) closes a second, related gap:
-  // when every real provider fails, fetchBestPrice() still returns SOMETHING -- a
-  // stale hardcoded emergency value (fallbackPrices) that is a perfectly finite
-  // number, just not a real one (e.g. XAU/USD's fallback is a value set long ago,
-  // nowhere near where gold actually trades now). isUsableLivePrice() already
-  // correctly excludes that case (stale/low-reliability/wrong source); this check
-  // needs to respect that instead of trusting any finite number as if it were real.
-  if (!Number.isFinite(live) || !liveUsable) {
-    return { valid: false, score: 30, reason: "Prix live indisponible ou non fiable: niveaux non vérifiables contre le marché réel." };
-  }
-  const distance = Math.abs(entry - live) / Math.max(Math.abs(live), 1);
-  const tolerance = levelTolerance(pair, strategy);
-  // Reported live: gold entry ~4200 while live traded at 4300 (2.33% off, inside the
-  // old "soft zone" between tolerance and tolerance*2) still came back valid:true --
-  // score 50 and a warning buried in the reason text, but the trade was returned as
-  // usable. That two-tier design directly contradicted every other check in this
-  // function ("can't verify, don't ship it"): a price outside tolerance is not more
-  // real just because it's less than 2x outside tolerance. Any distance beyond
-  // tolerance now blocks, full stop -- no partial-credit middle ground.
-  if (distance > tolerance) {
-    return {
-      valid: false,
-      score: 32,
-      reason: `Entrée trop éloignée du prix live (${(distance * 100).toFixed(2)}%, tolérance ${(tolerance * 100).toFixed(2)}%). Setup bloqué: attendre un prix plus proche.`,
-    };
-  }
-  return { valid: true, score: Math.max(55, Math.min(100, Math.round(55 + rr * 12))), reason: "Niveaux cohérents avec direction, R/R et prix live." };
+function validateTradeLevels(input) {
+  return sharedValidateTradeLevels(input, { isScalpingStrategy, riskProfile, rewardRisk, executionCostBuffer, inspectSuspiciousLevels, levelTolerance, formatLevel });
 }
 
 function buildAssistedLevels({ direction, entry, sl, tp, tp2, live, pair, strategy, risk }) {
