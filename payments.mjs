@@ -227,13 +227,24 @@ export function createPaymentRoutes(deps) {
     return { ok: true, alreadyPaid: !changed(update), ...delivery, order: publicOrder(await sqlGet("SELECT * FROM payment_orders WHERE id = ?", [orderId])) };
   }
 
-  async function adminGuard(req, res) {
-    const admin = await deps.requireAdmin(req);
+  async function adminGuard(req, res, requiredRole = "support") {
+    const admin = deps.requireAdminRole
+      ? await deps.requireAdminRole(req, requiredRole)
+      : await deps.requireAdmin(req);
     if (!admin.ok) {
       sendJson(res, admin.status, admin);
       return false;
     }
-    return true;
+    return admin;
+  }
+
+  async function auditAdmin(admin, req, action, target, detail = {}) {
+    if (!deps.logAdminAction) return;
+    try {
+      await deps.logAdminAction({ actor: admin.user?.email || "ADMIN_TOKEN (secours)", action, target, detail, ip: req.socket?.remoteAddress });
+    } catch (error) {
+      deps.log?.("admin-audit", `journalisation admin indisponible (${String(error?.message || error).slice(0, 120)})`);
+    }
   }
 
   async function handleCheckout(req, res) {
@@ -362,7 +373,7 @@ export function createPaymentRoutes(deps) {
   }
 
   async function handleAdminOrders(req, res, url) {
-    if (!(await adminGuard(req, res))) return;
+    if (!(await adminGuard(req, res, "lecture_seule"))) return;
     const status = String(url.searchParams.get("status") || "").trim();
     const where = ["pending", "paid", "review", "failed", "cancelled"].includes(status) ? "WHERE o.status = ?" : "";
     const rows = await sqlAll(
@@ -377,13 +388,15 @@ export function createPaymentRoutes(deps) {
   }
 
   async function handleAdminOrderAction(req, res, action) {
-    if (!(await adminGuard(req, res))) return;
+    const admin = await adminGuard(req, res);
+    if (!admin) return;
     const body = await deps.readBody(req);
     const orderId = String(body?.orderId || "");
     if (!orderId) return sendJson(res, 400, { ok: false, error: "order_required" });
     if (action === "mark-paid") {
       try {
         const result = await markPaidAndFulfil(orderId);
+        if (result.ok) await auditAdmin(admin, req, "payment_mark_paid", orderId, {});
         return sendJson(res, result.ok ? 200 : result.status || 409, result);
       } catch {
         return sendJson(res, 500, { ok: false, error: "fulfilment_failed", message: "Paiement noté mais livraison impossible. Réessaie." });
@@ -391,6 +404,7 @@ export function createPaymentRoutes(deps) {
     }
     const update = await sqlRun("UPDATE payment_orders SET status = 'cancelled', updated_at = ? WHERE id = ? AND status IN ('pending', 'review')", [nowIso(), orderId]);
     if (!changed(update)) return sendJson(res, 409, { ok: false, error: "order_not_cancellable" });
+    await auditAdmin(admin, req, "payment_cancel", orderId, {});
     return sendJson(res, 200, { ok: true });
   }
 
@@ -402,7 +416,8 @@ export function createPaymentRoutes(deps) {
   }
 
   async function handleAdminLicences(req, res, url, action) {
-    if (!(await adminGuard(req, res))) return;
+    const admin = await adminGuard(req, res, action === "list" || action === "config" ? "lecture_seule" : "support");
+    if (!admin) return;
 
     if (action === "list") {
       const rows = await sqlAll(
@@ -436,7 +451,9 @@ export function createPaymentRoutes(deps) {
     if (action === "delete") {
       const id = String(body?.id || "");
       const result = await sqlRun("DELETE FROM mt5_licenses WHERE id = ?", [id]);
-      return changed(result) ? sendJson(res, 200, { ok: true }) : sendJson(res, 404, { ok: false, error: "licence_not_found" });
+      if (!changed(result)) return sendJson(res, 404, { ok: false, error: "licence_not_found" });
+      await auditAdmin(admin, req, "mt5_license_delete", id, {});
+      return sendJson(res, 200, { ok: true });
     }
 
     const checked = validateLicenceInput(body);
@@ -452,6 +469,7 @@ export function createPaymentRoutes(deps) {
          VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [id, userId, v.customerName, v.whatsapp, v.account1, v.account2, v.expiresOn, v.status, stamp, stamp],
       );
+      await auditAdmin(admin, req, "mt5_license_create", id, { status: v.status });
       return sendJson(res, 200, { ok: true, id });
     }
 
@@ -461,7 +479,9 @@ export function createPaymentRoutes(deps) {
       `UPDATE mt5_licenses SET customer_name = ?, whatsapp = ?, account_1 = ?, account_2 = ?, expires_on = ?, status = ?, updated_at = ? WHERE id = ?`,
       [v.customerName, v.whatsapp, v.account1, v.account2, v.expiresOn, v.status, stamp, id],
     );
-    return changed(result) ? sendJson(res, 200, { ok: true }) : sendJson(res, 404, { ok: false, error: "licence_not_found" });
+    if (!changed(result)) return sendJson(res, 404, { ok: false, error: "licence_not_found" });
+    await auditAdmin(admin, req, v.status === "delivered" ? "mt5_license_deliver" : v.status === "disabled" ? "mt5_license_disable" : "mt5_license_update", id, { status: v.status });
+    return sendJson(res, 200, { ok: true });
   }
 
   // Renvoie true si la route a été traitée ici, false sinon.

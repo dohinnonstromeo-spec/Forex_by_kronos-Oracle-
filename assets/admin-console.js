@@ -1,6 +1,6 @@
 const $ = (selector) => document.querySelector(selector);
-const state = { token: sessionStorage.getItem("kronos-admin-token") || "", members: [], selectedMember: null, currentView: "overview" };
-const titles = { overview: "Vue d’ensemble", members: "Membres", autotrade: "Auto-trade", content: "Contenu du site", licenses: "Licences MT5", audit: "Journal d’audit" };
+const state = { token: sessionStorage.getItem("kronos-admin-token") || "", totp: sessionStorage.getItem("kronos-admin-totp") || "", adminRole: null, members: [], selectedMember: null, currentView: "overview", totpSetupPending: false };
+const titles = { overview: "Vue d’ensemble", members: "Membres", autotrade: "Auto-trade", content: "Contenu du site", licenses: "Licences MT5", payments: "Paiements", settings: "Réglages", audit: "Journal d’audit" };
 
 function notify(message, error = false) {
   const node = $("#notice");
@@ -11,6 +11,7 @@ function notify(message, error = false) {
 async function api(path, options = {}) {
   const headers = new Headers(options.headers || {});
   if (state.token) headers.set("X-Admin-Token", state.token);
+  if (state.totp) headers.set("X-Admin-TOTP", state.totp);
   if (options.body) headers.set("Content-Type", "application/json");
   const response = await fetch(path, { ...options, headers, cache: "no-store" });
   const data = await response.json().catch(() => ({}));
@@ -18,8 +19,11 @@ async function api(path, options = {}) {
     $("#auth-panel").hidden = false;
     throw new Error("Connexion administrateur requise.");
   }
+  if (response.status === 401 && data.error === "totp_required") $("#mfa-panel").hidden = false;
+  if (data.adminRole) state.adminRole = data.adminRole;
   if (!response.ok || data.ok === false) throw new Error(data.message || data.error || `Erreur HTTP ${response.status}`);
   $("#auth-panel").hidden = true;
+  if (state.totp) $("#mfa-panel").hidden = true;
   return data;
 }
 
@@ -40,6 +44,8 @@ function showView(name) {
   if (name === "autotrade") loadAutoTrade();
   if (name === "content") loadContent();
   if (name === "licenses") loadLicenses();
+  if (name === "payments") loadPayments();
+  if (name === "settings") loadSettings();
   if (name === "audit") loadAudit();
 }
 
@@ -51,10 +57,11 @@ function metric(label, value) {
 
 async function loadOverview() {
   try {
-    const [status, ready, robot] = await Promise.all([
+    const [status, ready, robot, settings] = await Promise.all([
       api("/api/admin/trading-status"),
       api("/api/ready").catch(() => null),
       api("/api/admin/auto-trade/requests").catch(() => null),
+      api("/api/admin/settings").catch(() => null),
     ]);
     const requests = robot?.requests || [];
     const active = requests.filter((item) => item.approvalStatus === "approved" && !item.userPaused).length;
@@ -63,7 +70,7 @@ async function loadOverview() {
     $("#orders-today").textContent = String(status.ordersConfirmedToday ?? 0);
     $("#daily-cap").textContent = String(status.dailyCapPerUser ?? "—");
     $("#broker-state").textContent = status.brokerConfigured ? "Configuré" : "Non configuré";
-    renderHealth(ready, status, requests);
+    renderHealth(ready, status, requests, settings);
     $("#pause-title").textContent = status.paused ? "Trading en pause" : "Trading actif";
     $("#pause-copy").textContent = status.paused ? "Le coupe-circuit global est activé." : "Le trading global est autorisé selon les règles des comptes.";
     $("#pause-toggle").textContent = status.paused ? "Reprendre le trading" : "Pause d’urgence";
@@ -84,10 +91,11 @@ async function loadOverview() {
   } catch (error) { notify(error.message, true); }
 }
 
-function renderHealth(ready, trading, requests) {
+function renderHealth(ready, trading, requests, settings) {
   const host = $("#health-status");
   host.replaceChildren();
-  host.append(metric("Neon / stockage relationnel", ready?.ready ? "Disponible" : "Indisponible"));
+  const storage = settings?.storageProvider === "postgresql" ? "PostgreSQL / Neon" : settings?.storageProvider === "supabase" ? "Supabase / PostgreSQL" : "SQLite local";
+  host.append(metric(storage, ready?.ready ? "Disponible" : "Indisponible"));
   host.append(metric("Broker", trading?.brokerConfigured ? "Configuré" : "Non configuré"));
   host.append(metric("Robot", requests?.some((item) => item.approvalStatus === "approved") ? "Comptes actifs" : "Aucun compte actif"));
 }
@@ -296,6 +304,8 @@ async function openMember(member) {
     state.selectedMember = data.user;
     $("#detail-name").textContent = data.user.name || "Membre";
     $("#detail-email").textContent = data.user.email || "";
+    $("#member-role").value = data.user.role || "user";
+    $("#role-actions").hidden = state.adminRole !== "super_admin";
     const metrics = $("#detail-metrics"); metrics.replaceChildren(
       metric("Analyses", data.performance.totalAnalyses), metric("Gagnantes", data.performance.wins),
       metric("En cours", data.performance.open), metric("Ordres incertains", data.trading.uncertain),
@@ -321,6 +331,62 @@ async function loadAudit() {
   } catch (error) { notify(error.message, true); }
 }
 
+async function loadPayments() {
+  try {
+    const [orders, config] = await Promise.all([api("/api/admin/orders"), api("/api/payments/config")]);
+    $("#payment-provider").textContent = `Fournisseur : ${config.provider} · mode ${config.mode} · ${config.configured ? "configuré" : "non configuré"} · lecture seule`;
+    const body = $("#payments-list"); body.replaceChildren();
+    if (!orders.orders?.length) { const row = element("tr"); const cell = element("td", "empty", "Aucune commande."); cell.colSpan = 6; row.append(cell); body.append(row); return; }
+    for (const order of orders.orders) {
+      const row = element("tr");
+      row.append(element("td", "", order.id), element("td", "", order.userEmail || "—"), element("td", "", order.product), element("td", "", `${order.amount} ${order.currency}`), element("td", "", order.status), element("td", "", order.createdAt ? new Date(order.createdAt).toLocaleString("fr-FR") : "—"));
+      body.append(row);
+    }
+  } catch (error) { notify(error.message, true); }
+}
+
+async function loadSettings() {
+  try {
+    const data = await api("/api/admin/settings");
+    $("#setting-order-cap").value = data.settings.trade_daily_order_cap;
+    $("#setting-global-pause").checked = data.settings.trading_paused;
+    $("#totp-status").textContent = "La configuration 2FA est personnelle à chaque compte administrateur.";
+  } catch (error) { notify(error.message, true); }
+}
+
+async function saveSetting(key, value) {
+  try { await postAdmin("/api/admin/settings", { key, value }); notify("Réglage enregistré."); await loadSettings(); }
+  catch (error) { notify(error.message, true); }
+}
+
+async function downloadAuditCsv() {
+  try {
+    const headers = new Headers();
+    if (state.token) headers.set("X-Admin-Token", state.token);
+    if (state.totp) headers.set("X-Admin-TOTP", state.totp);
+    const response = await fetch("/api/admin/audit/export.csv?limit=5000", { headers, cache: "no-store" });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      if (data.error === "totp_required") $("#mfa-panel").hidden = false;
+      if (data.error === "admin_required") $("#auth-panel").hidden = false;
+      throw new Error(data.message || data.error || `Erreur HTTP ${response.status}`);
+    }
+    const blob = await response.blob(); const url = URL.createObjectURL(blob);
+    const link = document.createElement("a"); link.href = url; link.download = "kronos-admin-audit.csv"; link.click(); URL.revokeObjectURL(url);
+  } catch (error) { notify(error.message, true); }
+}
+
+async function beginTotpEnrollment() {
+  try {
+    const result = await postAdmin("/api/admin/2fa/enroll", {});
+    state.totpSetupPending = true;
+    $("#totp-secret").hidden = false;
+    $("#totp-secret").textContent = `Clé de configuration à saisir dans une application TOTP : ${result.secret}\nURI : ${result.otpauthUrl}`;
+    $("#mfa-copy").textContent = "Ajoute cette clé dans ton application, puis saisis le code généré pour activer le 2FA.";
+    $("#mfa-panel").hidden = false; $("#mfa-code").focus();
+  } catch (error) { notify(error.message, true); }
+}
+
 document.querySelectorAll(".nav-link").forEach((button) => button.addEventListener("click", () => showView(button.dataset.view)));
 $("#refresh").addEventListener("click", () => showView(state.currentView));
 $("#audit-refresh").addEventListener("click", loadAudit);
@@ -329,6 +395,46 @@ $("#content-refresh").addEventListener("click", loadContent);
 $("#health-refresh").addEventListener("click", loadOverview);
 $("#license-search").addEventListener("input", renderLicenses);
 $("#license-cancel").addEventListener("click", resetLicenseForm);
+$("#payments-refresh").addEventListener("click", loadPayments);
+$("#settings-refresh").addEventListener("click", loadSettings);
+$("#settings-form").addEventListener("submit", (event) => {
+  event.preventDefault(); const value = Number($("#setting-order-cap").value);
+  if (!Number.isInteger(value) || value < 1 || value > 200) return notify("Le plafond doit être un entier entre 1 et 200.", true);
+  if (!requestConfirm(`Fixer le plafond quotidien à ${value} ordre(s) par membre ?`)) return;
+  saveSetting("trade_daily_order_cap", value);
+});
+$("#settings-pause-save").addEventListener("click", () => {
+  const value = $("#setting-global-pause").checked;
+  if (!requestConfirm(`${value ? "Activer" : "Désactiver"} la pause globale du trading ?`)) return;
+  saveSetting("trading_paused", value);
+});
+$("#totp-enroll").addEventListener("click", beginTotpEnrollment);
+$("#mfa-form").addEventListener("submit", async (event) => {
+  event.preventDefault(); const code = $("#mfa-code").value.trim();
+  if (!/^\d{6}$/.test(code)) return notify("Le code doit contenir 6 chiffres.", true);
+  if (state.totpSetupPending) {
+    try {
+      await postAdmin("/api/admin/2fa/verify", { code }); state.totpSetupPending = false; state.totp = code;
+      sessionStorage.setItem("kronos-admin-totp", code); $("#mfa-panel").hidden = true;
+      $("#totp-status").textContent = "2FA TOTP activé."; notify("Authentification à deux facteurs activée."); showView(state.currentView);
+    } catch (error) { notify(error.message, true); }
+  } else {
+    state.totp = code; sessionStorage.setItem("kronos-admin-totp", code); $("#mfa-panel").hidden = true; showView(state.currentView);
+  }
+});
+$("#audit-export").addEventListener("click", (event) => { event.preventDefault(); downloadAuditCsv(); });
+$("#save-member-role").addEventListener("click", async () => {
+  const member = state.selectedMember; const role = $("#member-role").value; if (!member) return;
+  if (!requestConfirm(`Attribuer le rôle « ${role} » à ${member.email} ? Toutes ses sessions seront révoquées.`)) return;
+  try { await postAdmin("/api/admin/members/role", { userId: member.id, role }); notify("Rôle modifié; la personne devra se reconnecter."); await loadMembers(); await openMember(member); }
+  catch (error) { notify(error.message, true); }
+});
+$("#reset-member-totp").addEventListener("click", async () => {
+  const member = state.selectedMember; if (!member) return;
+  if (!requestConfirm(`Réinitialiser le TOTP de ${member.email} ? Cette personne devra le configurer à nouveau.`)) return;
+  try { await postAdmin("/api/admin/2fa/reset", { userId: member.id }); notify("TOTP réinitialisé."); }
+  catch (error) { notify(error.message, true); }
+});
 $("#license-form").addEventListener("submit", async (event) => {
   event.preventDefault(); const form = event.currentTarget; const body = Object.fromEntries(new FormData(form));
   const id = body.id; delete body.id;
@@ -341,7 +447,7 @@ $("#license-form").addEventListener("submit", async (event) => {
 $("#member-search").addEventListener("input", renderMembers);
 $("#close-detail").addEventListener("click", () => { $("#member-detail").hidden = true; });
 $("#auth-form").addEventListener("submit", (event) => { event.preventDefault(); state.token = $("#admin-token").value; sessionStorage.setItem("kronos-admin-token", state.token); notify(""); showView(state.currentView); });
-$("#logout").addEventListener("click", () => { state.token = ""; sessionStorage.removeItem("kronos-admin-token"); $("#auth-panel").hidden = false; $("#admin-token").value = ""; notify("Console verrouillée."); });
+$("#logout").addEventListener("click", () => { state.token = ""; state.totp = ""; sessionStorage.removeItem("kronos-admin-token"); sessionStorage.removeItem("kronos-admin-totp"); $("#auth-panel").hidden = false; $("#admin-token").value = ""; notify("Console verrouillée."); });
 $("#pause-toggle").addEventListener("click", async (event) => {
   const paused = event.currentTarget.dataset.next === "true";
   const action = paused ? "activer la pause d’urgence" : "reprendre le trading";

@@ -121,17 +121,31 @@ node scripts/restore.mjs --file backups/backup-2026-08-06T12-00-00-000Z.json --c
 
 `.github/workflows/ci.yml` vérifie la syntaxe de `server.mjs` et de `scripts/*.mjs`, puis démarre le serveur sans aucune clé API configurée (le chemin dégradé exact que traverse un dépôt fraîchement cloné ou une production partiellement en panne) et interroge `/`, `/api/health`, `/api/signals` et `/api/analyze-chart` pour vérifier qu'il répond sans planter.
 
-## Acces premium manuel
+## Console d’administration
 
-Avant de connecter le paiement, vous pouvez donner Premium à des testeurs :
+La console unique est disponible sur `/admin-console`. Elle regroupe le tableau de bord et le coupe-circuit, les membres et le Premium, les demandes auto-trade, le registre de contenu, les licences MT5, les paiements en lecture seule, les réglages non secrets et le journal d’audit.
 
-1. Ajoutez `ADMIN_TOKEN=...` dans `secret.dev` puis relancez `node server.mjs`.
-2. Demandez au testeur de creer un compte sur `/signup`.
-3. Ouvrez `/premium-admin`.
-4. Entrez le token admin, l'email du compte et la durée en jours.
+### Mise en service
 
-Les visiteurs anonymes et comptes free restent limites par quotas journaliers. Les comptes premium/admin sont illimites.
+1. Définissez un `ADMIN_TOKEN` long et aléatoire dans l’environnement du service. C’est un accès de secours avec les droits super-admin; toute mutation faite avec ce jeton apparaît sous `ADMIN_TOKEN (secours)` dans l’audit.
+2. Créez un compte depuis `/signup`, puis récupérez son identifiant dans `GET /api/admin/members` en vous authentifiant avec le jeton de secours.
+3. Attribuez-lui le rôle `super_admin` via `POST /api/admin/members/role` avec `{ "userId": "…", "role": "super_admin" }`. L’attribution révoque ses sessions existantes : reconnectez-vous ensuite.
+4. Connectez-vous à la console avec le compte admin. Une session admin expire après huit heures.
+5. Dans Réglages, configurez le TOTP avec une application d’authentification. La clé TOTP est chiffrée au repos. En production, définissez aussi `ADMIN_TOTP_ENCRYPTION_KEY` comme secret aléatoire dédié d’au moins 32 caractères; ne le commitez jamais.
 
+### Rôles
+
+- `super_admin` : accès complet et gestion des rôles.
+- `support` : lecture et actions opérationnelles, dont Premium, pause, auto-trade, contenu et licences.
+- `lecture_seule` : consultation des membres, états, paiements et audit, sans mutation.
+
+Les rôles hérités `admin` sont traités comme `super_admin`. Les endpoints admin appliquent leur niveau d’accès côté serveur; masquer un bouton dans le navigateur ne constitue jamais une autorisation.
+
+### Sécurité et journal
+
+Les API admin ont des en-têtes `no-store`, une limitation de débit et une session courte. L’export CSV du journal échappe les champs pour limiter les formules tableur. Les paiements affichés dans la console sont en lecture seule; leur validation reste dans le flux serveur déjà existant.
+
+Les visiteurs anonymes et les comptes free restent limités par les quotas journaliers. Les comptes Premium/admin conservent les droits définis par le service.
 Quotas configurables:
 
 ```env

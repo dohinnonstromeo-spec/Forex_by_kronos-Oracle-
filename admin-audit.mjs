@@ -41,7 +41,7 @@ export async function logAdminAction({ actor, action, target = null, detail = {}
 
 export async function listAdminAudit({ limit = 100, before = null } = {}) {
   await ensureTable();
-  const safeLimit = Math.max(1, Math.min(200, Math.trunc(Number(limit) || 100)));
+  const safeLimit = Math.max(1, Math.min(5000, Math.trunc(Number(limit) || 100)));
   if (before) {
     return await database.sqlAll(
       "SELECT id, at, actor, action, target, detail, ip FROM admin_audit_log WHERE at < ? ORDER BY at DESC, id DESC LIMIT ?",

@@ -6,6 +6,7 @@
   <meta name="robots" content="noindex,nofollow">
   <title>Console Kronos · Administration</title>
   <link rel="stylesheet" href="/assets/admin-console.css">
+  <link rel="stylesheet" href="/assets/admin-console-phase3.css">
   <script src="/assets/admin-console.js" defer></script>
 </head>
 <body>
@@ -18,6 +19,8 @@
         <button class="nav-link" data-view="autotrade"><span>⟳</span> Auto-trade</button>
         <button class="nav-link" data-view="content"><span>▤</span> Contenu</button>
         <button class="nav-link" data-view="licenses"><span>⌑</span> Licences MT5</button>
+        <button class="nav-link" data-view="payments"><span>¤</span> Paiements</button>
+        <button class="nav-link" data-view="settings"><span>⚙</span> Réglages</button>
         <button class="nav-link" data-view="audit"><span>≋</span> Journal d’audit</button>
       </nav>
       <div class="sidebar-foot"><span class="status-dot"></span> Accès administrateur <button id="logout" class="quiet">Verrouiller</button></div>
@@ -28,6 +31,7 @@
         <h2>Connexion administrateur</h2><p>Utilise ton compte administrateur ou le jeton de secours configuré côté serveur.</p>
         <form id="auth-form"><label for="admin-token">Jeton de secours</label><input id="admin-token" type="password" autocomplete="current-password" required><button class="button primary">Ouvrir la console</button></form>
       </section>
+      <section id="mfa-panel" class="panel auth-panel" hidden><h2>Vérification à deux facteurs</h2><p id="mfa-copy">Saisis le code temporaire de ton application d’authentification.</p><pre id="totp-secret" class="content-preview" hidden></pre><form id="mfa-form"><label for="mfa-code">Code TOTP à 6 chiffres</label><input id="mfa-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required><button id="mfa-verify" class="button primary">Vérifier / appliquer</button></form></section>
       <div id="notice" role="status" aria-live="polite"></div>
       <section id="view-overview" class="view">
         <div class="cards">
@@ -42,7 +46,7 @@
       </section>
       <section id="view-members" class="view" hidden>
         <article class="panel"><div class="section-head"><div><p class="eyebrow">COMPTES</p><h2>Répertoire des membres</h2></div><input id="member-search" class="search" type="search" placeholder="Rechercher nom ou email" aria-label="Rechercher un membre"></div><div class="table-wrap"><table><thead><tr><th>Membre</th><th>Offre</th><th>Inscription</th><th></th></tr></thead><tbody id="members-list"><tr><td colspan="4" class="empty">Chargement…</td></tr></tbody></table></div></article>
-        <article id="member-detail" class="panel detail" hidden><div class="section-head"><div><p class="eyebrow">FICHE MEMBRE</p><h2 id="detail-name">—</h2><p id="detail-email"></p></div><button id="close-detail" class="button secondary">Fermer</button></div><div id="detail-metrics" class="cards compact"></div><div class="member-actions"><label>Durée du Premium (jours)<input id="premium-days" type="number" min="1" max="730" value="30"></label><button id="grant-premium" class="button primary">Accorder le Premium</button><button id="revoke-premium" class="button danger">Retirer le Premium</button></div></article>
+        <article id="member-detail" class="panel detail" hidden><div class="section-head"><div><p class="eyebrow">FICHE MEMBRE</p><h2 id="detail-name">—</h2><p id="detail-email"></p></div><button id="close-detail" class="button secondary">Fermer</button></div><div id="detail-metrics" class="cards compact"></div><div class="member-actions"><label>Durée du Premium (jours)<input id="premium-days" type="number" min="1" max="730" value="30"></label><button id="grant-premium" class="button primary">Accorder le Premium</button><button id="revoke-premium" class="button danger">Retirer le Premium</button></div><div id="role-actions" class="member-actions" hidden><label>Rôle administrateur<select id="member-role"><option value="lecture_seule">Lecture seule</option><option value="support">Support</option><option value="super_admin">Super administrateur</option><option value="user">Utilisateur (sans accès admin)</option></select></label><button id="save-member-role" class="button secondary">Modifier le rôle · révoquer les sessions</button><button id="reset-member-totp" class="button danger">Réinitialiser le TOTP</button></div></article>
       </section>
       <section id="view-autotrade" class="view" hidden>
         <article class="panel"><div class="section-head"><div><p class="eyebrow">AUTORISATIONS</p><h2>Demandes et comptes auto-trade</h2></div><button id="auto-refresh" class="button secondary">Recharger</button></div><div id="auto-trade-list" class="stack"><p class="empty">Chargement…</p></div></article>
@@ -56,8 +60,10 @@
           <div class="table-wrap"><table><thead><tr><th>Client</th><th>Compte(s)</th><th>Expiration</th><th>Statut</th><th>Actions</th></tr></thead><tbody id="licenses-list"><tr><td colspan="5" class="empty">Chargement…</td></tr></tbody></table></div>
         </article>
       </section>
+      <section id="view-payments" class="view" hidden><article class="panel"><div class="section-head"><div><p class="eyebrow">LECTURE SEULE</p><h2>Paiements</h2><p id="payment-provider" class="subtle">Chargement du fournisseur…</p></div><button id="payments-refresh" class="button secondary">Recharger</button></div><div class="table-wrap"><table><thead><tr><th>Commande</th><th>Membre</th><th>Produit</th><th>Montant</th><th>Statut</th><th>Créée</th></tr></thead><tbody id="payments-list"><tr><td colspan="6" class="empty">Chargement…</td></tr></tbody></table></div></article></section>
+      <section id="view-settings" class="view" hidden><article class="panel"><div class="section-head"><div><p class="eyebrow">LISTE BLANCHE NON SECRÈTE</p><h2>Réglages de fonctionnement</h2></div><button id="settings-refresh" class="button secondary">Recharger</button></div><form id="settings-form" class="settings-grid"><label class="field">Plafond quotidien par membre<input id="setting-order-cap" type="number" min="1" max="200" required></label><button class="button primary">Enregistrer le plafond</button><label class="field check-field"><input id="setting-global-pause" type="checkbox"> Pause globale</label><button id="settings-pause-save" type="button" class="button danger">Enregistrer la pause</button></form></article><article class="panel"><p class="eyebrow">SÉCURITÉ DU COMPTE</p><h2>Authentification à deux facteurs</h2><p class="subtle">TOTP RFC 6238 · secret chiffré au repos · la session admin expire après 8 heures.</p><button id="totp-enroll" class="button primary">Configurer TOTP</button><p id="totp-status" class="subtle"></p></article></section>
       <section id="view-audit" class="view" hidden>
-        <article class="panel"><div class="section-head"><div><p class="eyebrow">TRAÇABILITÉ</p><h2>Journal d’audit</h2></div><button id="audit-refresh" class="button secondary">Recharger</button></div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Administrateur</th><th>Action</th><th>Cible</th><th>Détails</th><th>IP</th></tr></thead><tbody id="audit-list"><tr><td colspan="6" class="empty">Chargement…</td></tr></tbody></table></div></article>
+        <article class="panel"><div class="section-head"><div><p class="eyebrow">TRAÇABILITÉ</p><h2>Journal d’audit</h2></div><div class="request-actions"><button id="audit-refresh" class="button secondary">Recharger</button><a id="audit-export" class="button secondary" href="/api/admin/audit/export.csv">Exporter CSV</a></div></div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Administrateur</th><th>Action</th><th>Cible</th><th>Détails</th><th>IP</th></tr></thead><tbody id="audit-list"><tr><td colspan="6" class="empty">Chargement…</td></tr></tbody></table></div></article>
       </section>
       <footer>Oracle Forex · Console réservée aux administrateurs · <a href="/">Retour au site</a></footer>
     </main>

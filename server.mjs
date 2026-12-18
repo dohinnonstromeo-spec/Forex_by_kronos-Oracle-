@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import { createReadStream, existsSync, statSync, readFileSync, mkdirSync } from "node:fs";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createCipheriv, createDecipheriv, createHash, pbkdf2Sync, randomBytes, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, pbkdf2Sync, randomBytes, timingSafeEqual } from "node:crypto";
 import { createGzip, createBrotliCompress, brotliCompressSync, gzipSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
 import pg from "pg";
@@ -26,6 +26,10 @@ const BROKER_CREDENTIALS_ENCRYPTION_REQUIRED = env.BROKER_CREDENTIALS_ENCRYPTION
 const BROKER_CREDENTIALS_ENCRYPTION_KEY = deriveBrokerCredentialKey(env.BROKER_CREDENTIALS_ENCRYPTION_KEY || "");
 const BROKER_CREDENTIALS_ENCRYPTION_KEY_PREVIOUS = deriveBrokerCredentialKey(env.BROKER_CREDENTIALS_ENCRYPTION_KEY_PREVIOUS || "");
 const BROKER_CREDENTIALS_ENCRYPTION_PREFIX = "enc:v1:";
+const ADMIN_TOTP_KEY_SOURCE = String(env.ADMIN_TOTP_ENCRYPTION_KEY || env.BROKER_CREDENTIALS_ENCRYPTION_KEY || env.ADMIN_TOKEN || env.ADMIN_ACCESS_TOKEN || "").trim();
+const ADMIN_TOTP_ENCRYPTION_KEY = ADMIN_TOTP_KEY_SOURCE.length >= 32
+  ? createHash("sha256").update("oracle-forex-admin-totp:v1:").update(ADMIN_TOTP_KEY_SOURCE, "utf8").digest()
+  : null;
 
 function deriveBrokerCredentialKey(rawKey) {
   const value = String(rawKey || "").trim();
@@ -250,6 +254,12 @@ async function ensureRelationalTablesImpl() {
       expires_at text NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)`,
+    `CREATE TABLE IF NOT EXISTS admin_totp_config (
+      user_id text PRIMARY KEY,
+      secret_enc text NOT NULL,
+      enabled integer NOT NULL DEFAULT 0,
+      updated_at text NOT NULL
+    )`,
     `CREATE TABLE IF NOT EXISTS analyses (
       id text PRIMARY KEY,
       user_id text,
@@ -2847,17 +2857,40 @@ const handlePaymentRoute = createPaymentRoutes({
   sendJson,
   readBody,
   requireAdmin,
+  requireAdminRole,
   currentSession,
   activatePremium: activatePremiumFromPayment,
+  logAdminAction,
   publicOrigin: (req) => String(env.PUBLIC_ORIGIN || "").trim().replace(/\/+$/, "") || requestOrigin(req),
   log: (scope, message) => logOnce(scope, message),
 });
 configureAdminAudit({ sqlRun, sqlAll });
 
+const adminRateBuckets = new Map();
+function checkAdminRateLimit(req) {
+  const now = Date.now();
+  const minute = Math.floor(now / 60_000);
+  const forwarded = String(req.headers["x-forwarded-for"] || "").split(",").at(-1).trim();
+  const ip = forwarded || req.socket?.remoteAddress || "unknown";
+  let bucket = adminRateBuckets.get(ip);
+  if (!bucket || bucket.minute !== minute) bucket = { minute, reads: 0, writes: 0 };
+  const write = !["GET", "HEAD", "OPTIONS"].includes(req.method);
+  if (write) bucket.writes += 1; else bucket.reads += 1;
+  adminRateBuckets.set(ip, bucket);
+  if (adminRateBuckets.size > 4096) {
+    for (const [key, value] of adminRateBuckets) if (value.minute < minute - 1) adminRateBuckets.delete(key);
+  }
+  return bucket.reads <= 180 && bucket.writes <= 90;
+}
+
 async function handleApi(req, res, url) {
   const mutatingMethods = new Set(["POST", "PUT", "PATCH", "DELETE"]);
   if (mutatingMethods.has(req.method) && cookieValue(req, "oracle_session") && !isSameOriginRequest(req)) {
     return sendJson(res, 403, { ok: false, error: "csrf_origin_invalid" });
+  }
+
+  if (url.pathname.startsWith("/api/admin/") && !checkAdminRateLimit(req)) {
+    return sendJson(res, 429, { ok: false, error: "admin_rate_limited" });
   }
 
   if (await handlePaymentRoute(req, res, url)) return;
@@ -2879,7 +2912,7 @@ async function handleApi(req, res, url) {
     await registerSignupAttempt(req);
     const result = await signupUser(body, req);
     if (!result.ok) return sendJson(res, result.error === "too_many_attempts" ? 429 : 400, result);
-    setSessionCookie(res, result.session.token, req);
+    setSessionCookie(res, result.session.token, req, result.session.expiresAt);
     sendJson(res, 200, { ok: true, user: publicUser(result.user) });
     return;
   }
@@ -2889,7 +2922,7 @@ async function handleApi(req, res, url) {
     const body = await readBody(req);
     const result = await loginUser(body, req);
     if (!result.ok) return sendJson(res, result.error === "too_many_attempts" ? 429 : 401, result);
-    setSessionCookie(res, result.session.token, req);
+    setSessionCookie(res, result.session.token, req, result.session.expiresAt);
     sendJson(res, 200, { ok: true, user: publicUser(result.user) });
     return;
   }
@@ -2939,7 +2972,7 @@ async function handleApi(req, res, url) {
 
   if (url.pathname === "/api/admin/audit") {
     if (req.method !== "GET") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
-    const admin = await requireAdmin(req);
+    const admin = await requireAdminRole(req, "lecture_seule");
     if (!admin.ok) return sendJson(res, admin.status, admin);
     const rawLimit = url.searchParams.get("limit");
     const limit = rawLimit === null ? 100 : Number(rawLimit);
@@ -2951,15 +2984,118 @@ async function handleApi(req, res, url) {
       return sendJson(res, 400, { ok: false, error: "invalid_cursor" });
     }
     const rows = await listAdminAudit({ limit, before });
-    sendJson(res, 200, { ok: true, entries: rows.map((row) => ({
+    sendJson(res, 200, { ok: true, adminRole: admin.role, entries: rows.map((row) => ({
       ...row,
       detail: (() => { try { return JSON.parse(row.detail || "{}"); } catch { return {}; } })(),
     })) });
     return;
   }
 
+  if (url.pathname === "/api/admin/audit/export.csv") {
+    if (req.method !== "GET") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+    const admin = await requireAdminRole(req, "lecture_seule");
+    if (!admin.ok) return sendJson(res, admin.status, admin);
+    const rawLimit = url.searchParams.get("limit");
+    const limit = rawLimit === null ? 5000 : Number(rawLimit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 5000) return sendJson(res, 400, { ok: false, error: "invalid_limit" });
+    const rows = await listAdminAudit({ limit });
+    const csvCell = (value) => {
+      let text = String(value ?? "");
+      if (/^[\s]*[=+@-]/.test(text)) text = `'${text}`;
+      return `"${text.replaceAll('"', '""')}"`;
+    };
+    const lines = [["at", "actor", "action", "target", "detail", "ip"], ...rows.map((row) => [row.at, row.actor, row.action, row.target, row.detail, row.ip])]
+      .map((row) => row.map(csvCell).join(","));
+    res.writeHead(200, {
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": 'attachment; filename="kronos-admin-audit.csv"',
+      "Cache-Control": "no-store",
+    });
+    res.end(`\uFEFF${lines.join("\r\n")}`);
+    return;
+  }
+
+  if (url.pathname === "/api/admin/settings") {
+    if (req.method === "GET") {
+      const admin = await requireAdminRole(req, "lecture_seule");
+      if (!admin.ok) return sendJson(res, admin.status, admin);
+      sendJson(res, 200, { ok: true, adminRole: admin.role, settings: {
+        trading_paused: (await getAppSetting("trading_paused", "false")) === "true",
+        trade_daily_order_cap: await getTradeDailyOrderCap(),
+      }, storageProvider: pgPool ? (env.DATABASE_URL ? "postgresql" : "supabase") : "sqlite" });
+      return;
+    }
+    if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+    const admin = await requireAdminRole(req, "support");
+    if (!admin.ok) return sendJson(res, admin.status, admin);
+    const body = await readBody(req);
+    const key = String(body?.key || "");
+    let value;
+    if (key === "trading_paused" && typeof body.value === "boolean") value = body.value ? "true" : "false";
+    else if (key === "trade_daily_order_cap") {
+      const cap = Number(body.value);
+      if (!Number.isInteger(cap) || cap < 1 || cap > 200) return sendJson(res, 400, { ok: false, error: "invalid_value" });
+      value = String(cap);
+    } else return sendJson(res, 400, { ok: false, error: "setting_not_allowed" });
+    await setAppSetting(key, value);
+    await logAdminAction({ actor: admin.user?.email || "ADMIN_TOKEN (secours)", action: "setting_update", target: key, detail: { value }, ip: req.socket?.remoteAddress });
+    sendJson(res, 200, { ok: true, key, value: key === "trading_paused" ? value === "true" : Number(value) });
+    return;
+  }
+
+  if (url.pathname === "/api/admin/2fa/enroll") {
+    if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+    const admin = await requireAdminRole(req, "super_admin", { sessionOnly: true });
+    if (!admin.ok) return sendJson(res, admin.status, admin);
+    if (!ADMIN_TOTP_ENCRYPTION_KEY) return sendJson(res, 503, { ok: false, error: "totp_encryption_unavailable" });
+    const existing = await sqlGet("SELECT enabled FROM admin_totp_config WHERE user_id = ?", [admin.user.id]);
+    if (Number(existing?.enabled) === 1) return sendJson(res, 409, { ok: false, error: "totp_already_enabled" });
+    const secret = base32Encode(randomBytes(20));
+    await sqlRun(
+      `INSERT INTO admin_totp_config (user_id, secret_enc, enabled, updated_at) VALUES (?, ?, 0, ?)
+       ON CONFLICT(user_id) DO UPDATE SET secret_enc = excluded.secret_enc, enabled = 0, updated_at = excluded.updated_at`,
+      [admin.user.id, encryptAdminTotpSecret(secret), new Date().toISOString()],
+    );
+    const label = encodeURIComponent(`Oracle Forex:${admin.user.email}`);
+    const issuer = encodeURIComponent("Oracle Forex Admin");
+    sendJson(res, 200, { ok: true, secret, otpauthUrl: `otpauth://totp/${label}?secret=${secret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30` });
+    return;
+  }
+
+  if (url.pathname === "/api/admin/2fa/reset") {
+    if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+    const admin = await requireAdminRole(req, "super_admin");
+    if (!admin.ok) return sendJson(res, admin.status, admin);
+    const body = await readBody(req);
+    const userId = String(body?.userId || "");
+    if (!userId || userId.length > 160) return sendJson(res, 400, { ok: false, error: "invalid_user_id" });
+    const target = await sqlGet("SELECT id FROM users WHERE id = ?", [userId]);
+    if (!target) return sendJson(res, 404, { ok: false, error: "user_not_found" });
+    await sqlRun("DELETE FROM admin_totp_config WHERE user_id = ?", [userId]);
+    await logAdminAction({ actor: admin.user?.email || "ADMIN_TOKEN (secours)", action: "admin_2fa_reset", target: userId, detail: {}, ip: req.socket?.remoteAddress });
+    sendJson(res, 200, { ok: true, reset: true });
+    return;
+  }
+
+  if (url.pathname === "/api/admin/2fa/verify") {
+    if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+    const admin = await requireAdminRole(req, "super_admin", { sessionOnly: true });
+    if (!admin.ok) return sendJson(res, admin.status, admin);
+    const body = await readBody(req);
+    const config = await sqlGet("SELECT secret_enc, enabled FROM admin_totp_config WHERE user_id = ?", [admin.user.id]);
+    if (!config) return sendJson(res, 400, { ok: false, error: "totp_enrollment_required" });
+    const secret = decryptAdminTotpSecret(config.secret_enc);
+    const supplied = body?.code;
+    const headerCode = req.headers["x-admin-totp"];
+    if (!verifyTotpCode(secret, supplied || headerCode)) return sendJson(res, 400, { ok: false, error: "invalid_totp_code" });
+    await sqlRun("UPDATE admin_totp_config SET enabled = 1, updated_at = ? WHERE user_id = ?", [new Date().toISOString(), admin.user.id]);
+    await logAdminAction({ actor: admin.user.email, action: "admin_2fa_enabled", target: admin.user.id, detail: {}, ip: req.socket?.remoteAddress });
+    sendJson(res, 200, { ok: true, enabled: true });
+    return;
+  }
+
   if (url.pathname === "/api/admin/site-content/registry") {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdminRole(req, "lecture_seule");
     if (!admin.ok) return sendJson(res, admin.status, admin);
     sendJson(res, 200, { ok: true, registry: SITE_CONTENT_REGISTRY });
     return;
@@ -2983,6 +3119,7 @@ async function handleApi(req, res, url) {
       [key, value, now, admin.user?.email || "token"],
     );
     siteContentCache = { value: null, expiresAt: 0 };
+    await logAdminAction({ actor: admin.user?.email || "ADMIN_TOKEN (secours)", action: "site_content_set", target: key, detail: { valueLength: value.length, richText: Boolean(entry.richText) }, ip: req.socket?.remoteAddress });
     sendJson(res, 200, { ok: true, value });
     return;
   }
@@ -2997,12 +3134,13 @@ async function handleApi(req, res, url) {
     await ensureRelationalTables();
     await sqlRun(`DELETE FROM site_content WHERE key = ?`, [key]);
     siteContentCache = { value: null, expiresAt: 0 };
+    await logAdminAction({ actor: admin.user?.email || "ADMIN_TOKEN (secours)", action: "site_content_reset", target: key, detail: {}, ip: req.socket?.remoteAddress });
     sendJson(res, 200, { ok: true });
     return;
   }
 
   if (url.pathname === "/api/admin/debug-auth") {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdminRole(req, "super_admin");
     if (!admin.ok) return sendJson(res, admin.status, admin);
     sendJson(res, 200, { ok: true, lastAuthLoginError, lastAdminMembersError });
     return;
@@ -3010,11 +3148,12 @@ async function handleApi(req, res, url) {
 
   if (url.pathname === "/api/admin/members") {
     try {
-      const admin = await requireAdmin(req);
+      const admin = await requireAdminRole(req, "lecture_seule");
       if (!admin.ok) return sendJson(res, admin.status, admin);
       const store = await loadAuthStore();
       sendJson(res, 200, {
         ok: true,
+        adminRole: admin.role,
         users: store.users
           .slice()
           .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")))
@@ -3033,8 +3172,30 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  if (url.pathname === "/api/admin/members/role") {
+    if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+    const admin = await requireAdminRole(req, "super_admin");
+    if (!admin.ok) return sendJson(res, admin.status, admin);
+    const body = await readBody(req);
+    const userId = String(body?.userId || "");
+    const rawRole = String(body?.role || "").trim().toLowerCase();
+    const role = rawRole === "user" ? "user" : normalizeAdminRole(rawRole);
+    if (!userId || !role || (role !== "user" && !Object.hasOwn(ADMIN_ROLE_RANK, role))) return sendJson(res, 400, { ok: false, error: "invalid_role_assignment" });
+    const target = await sqlGet("SELECT id, role FROM users WHERE id = ?", [userId]);
+    if (!target) return sendJson(res, 404, { ok: false, error: "member_not_found" });
+    if (normalizeAdminRole(target.role) === "super_admin" && role !== "super_admin") {
+      const superAdmins = await sqlGet("SELECT COUNT(*) AS total FROM users WHERE role IN ('admin', 'super_admin')", []);
+      if (Number(superAdmins?.total || 0) <= 1) return sendJson(res, 409, { ok: false, error: "last_super_admin" });
+    }
+    await sqlRun("UPDATE users SET role = ?, updated_at = ? WHERE id = ?", [role, new Date().toISOString(), userId]);
+    await sqlRun("DELETE FROM sessions WHERE user_id = ?", [userId]);
+    await logAdminAction({ actor: admin.user?.email || "ADMIN_TOKEN (secours)", action: "admin_role_update", target: userId, detail: { role }, ip: req.socket?.remoteAddress });
+    sendJson(res, 200, { ok: true, userId, role, sessionsRevoked: true });
+    return;
+  }
+
   if (url.pathname.startsWith("/api/admin/members/")) {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdminRole(req, "lecture_seule");
     if (!admin.ok) return sendJson(res, admin.status, admin);
     let memberId;
     try { memberId = decodeURIComponent(url.pathname.slice("/api/admin/members/".length)); } catch { return sendJson(res, 400, { ok: false, error: "invalid_member_id" }); }
@@ -3110,7 +3271,7 @@ async function handleApi(req, res, url) {
   }
 
   if (url.pathname === "/api/admin/trading-status") {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdminRole(req, "lecture_seule");
     if (!admin.ok) return sendJson(res, admin.status, admin);
     const paused = (await getAppSetting("trading_paused", "false")) === "true";
     const todayStart = new Date(); todayStart.setUTCHours(0, 0, 0, 0);
@@ -3139,7 +3300,7 @@ async function handleApi(req, res, url) {
   // admin approves/rejects/revokes by userId, they never see or handle a user's
   // broker credentials.
   if (url.pathname === "/api/admin/auto-trade/requests") {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdminRole(req, "lecture_seule");
     if (!admin.ok) return sendJson(res, admin.status, admin);
     await ensureRelationalTables();
     const rows = await sqlAll(
@@ -10058,7 +10219,7 @@ async function signupUser(body = {}, req = null) {
         return { ok: false, error: "Ce compte existe déjà. Connecte-toi avec le bon mot de passe." };
       }
       if (req) await clearLoginAttempts(req, email);
-      const session = createSession(existing.id);
+      const session = createSession(existing.id, existing.role);
       store.sessions = store.sessions.filter((item) => item.userId !== existing.id || new Date(item.expiresAt).getTime() > Date.now());
       store.sessions.push(session);
       existing.lastLoginAt = new Date().toISOString();
@@ -10240,7 +10401,7 @@ async function loginUser(body = {}, req = null) {
         return { ok: false, error: "Email ou mot de passe incorrect." };
       }
       if (req) await clearLoginAttempts(req, email);
-      const session = createSession(user.id);
+      const session = createSession(user.id, user.role);
       store.sessions = store.sessions.filter((item) => item.userId !== user.id || new Date(item.expiresAt).getTime() > Date.now());
       store.sessions.push(session);
       user.lastLoginAt = new Date().toISOString();
@@ -10363,15 +10524,17 @@ async function destroySession(token) {
   await deleteSessionByToken(token);
 }
 
-function createSession(userId) {
+function createSession(userId, role = "user") {
   const token = randomBytes(32).toString("base64url");
+  const adminRole = normalizeAdminRole(role);
+  const sessionDuration = adminRole ? ADMIN_SESSION_MAX_MS : 14 * 24 * 60 * 60 * 1000;
   return {
     id: `ses_${Date.now()}_${randomBytes(4).toString("hex")}`,
     userId,
     token,
     tokenHash: sessionHash(token),
     createdAt: new Date().toISOString(),
-    expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
+    expiresAt: new Date(Date.now() + sessionDuration).toISOString(),
   };
 }
 
@@ -10590,16 +10753,100 @@ function formatResetTime(date) {
   }
 }
 
-async function requireAdmin(req) {
+const ADMIN_ROLE_RANK = Object.freeze({ lecture_seule: 0, support: 1, super_admin: 2 });
+const ADMIN_SESSION_MAX_MS = 8 * 60 * 60 * 1000;
+
+function normalizeAdminRole(role) {
+  const value = String(role || "").trim().toLowerCase();
+  return value === "admin" ? "super_admin" : Object.hasOwn(ADMIN_ROLE_RANK, value) ? value : null;
+}
+
+function base32Encode(bytes) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0; let value = 0; let output = "";
+  for (const byte of bytes) {
+    value = (value << 8) | byte; bits += 8;
+    while (bits >= 5) { output += alphabet[(value >>> (bits - 5)) & 31]; bits -= 5; }
+  }
+  if (bits) output += alphabet[(value << (5 - bits)) & 31];
+  return output;
+}
+
+function base32Decode(input) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0; let value = 0; const output = [];
+  for (const character of String(input || "").toUpperCase().replace(/=+$/g, "")) {
+    const digit = alphabet.indexOf(character);
+    if (digit < 0) throw new Error("totp_secret_invalid");
+    value = (value << 5) | digit; bits += 5;
+    if (bits >= 8) { output.push((value >>> (bits - 8)) & 255); bits -= 8; }
+  }
+  return Buffer.from(output);
+}
+
+function totpCode(secret, counter) {
+  const message = Buffer.alloc(8);
+  message.writeBigUInt64BE(BigInt(counter));
+  const digest = createHmac("sha1", base32Decode(secret)).update(message).digest();
+  const offset = digest[digest.length - 1] & 0x0f;
+  const binary = digest.readUInt32BE(offset) & 0x7fffffff;
+  return String(binary % 1_000_000).padStart(6, "0");
+}
+
+function verifyTotpCode(secret, candidate, at = Date.now()) {
+  const code = String(candidate || "").trim();
+  if (!/^\d{6}$/.test(code)) return false;
+  const counter = Math.floor(at / 30_000);
+  for (const step of [counter - 1, counter, counter + 1]) {
+    const expected = Buffer.from(totpCode(secret, step));
+    const actual = Buffer.from(code);
+    if (actual.length === expected.length && timingSafeEqual(actual, expected)) return true;
+  }
+  return false;
+}
+
+function encryptAdminTotpSecret(secret) {
+  if (!ADMIN_TOTP_ENCRYPTION_KEY) throw new Error("admin_totp_encryption_key_required");
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", ADMIN_TOTP_ENCRYPTION_KEY, iv);
+  const ciphertext = Buffer.concat([cipher.update(secret, "utf8"), cipher.final()]);
+  return `${iv.toString("base64url")}:${cipher.getAuthTag().toString("base64url")}:${ciphertext.toString("base64url")}`;
+}
+
+function decryptAdminTotpSecret(stored) {
+  if (!ADMIN_TOTP_ENCRYPTION_KEY) throw new Error("admin_totp_encryption_key_required");
+  const [ivText, tagText, ciphertextText] = String(stored || "").split(":");
+  if (!ivText || !tagText || !ciphertextText) throw new Error("admin_totp_secret_invalid");
+  const decipher = createDecipheriv("aes-256-gcm", ADMIN_TOTP_ENCRYPTION_KEY, Buffer.from(ivText, "base64url"));
+  decipher.setAuthTag(Buffer.from(tagText, "base64url"));
+  return Buffer.concat([decipher.update(Buffer.from(ciphertextText, "base64url")), decipher.final()]).toString("utf8");
+}
+
+async function requireAdminRole(req, requiredRole = "support", { sessionOnly = false } = {}) {
   const runtimeEnv = await loadEnv(join(root, "secret.dev"));
   const expectedToken = normalizeAdminToken(runtimeEnv.ADMIN_TOKEN || runtimeEnv.ADMIN_ACCESS_TOKEN || env.ADMIN_TOKEN || env.ADMIN_ACCESS_TOKEN || "");
   const providedToken = normalizeAdminToken(String(req.headers["x-admin-token"] || "")
     || String(req.headers.authorization || "").replace(/^Bearer\s+/i, ""));
-  if (expectedToken && providedToken && timingSafeStringEqual(providedToken, expectedToken)) {
-    return { ok: true, via: "token" };
+  if (!sessionOnly && expectedToken && providedToken && timingSafeStringEqual(providedToken, expectedToken)) {
+    return { ok: true, via: "token", role: "super_admin" };
   }
   const session = await currentSession(req);
-  if (session?.user?.role === "admin") return { ok: true, via: "session", user: publicUser(session.user) };
+  const role = normalizeAdminRole(session?.user?.role);
+  const minRole = normalizeAdminRole(requiredRole);
+  if (session && role && minRole && ADMIN_ROLE_RANK[role] >= ADMIN_ROLE_RANK[minRole]) {
+    const createdAt = new Date(session.session.createdAt).getTime();
+    if (!Number.isFinite(createdAt) || Date.now() - createdAt > ADMIN_SESSION_MAX_MS) {
+      return { ok: false, status: 401, error: "admin_session_expired", message: "La session admin a expiré. Reconnecte-toi." };
+    }
+    const totp = await sqlGet("SELECT secret_enc, enabled FROM admin_totp_config WHERE user_id = ?", [session.user.id]);
+    if (Number(totp?.enabled) === 1) {
+      let valid = false;
+      try { valid = verifyTotpCode(decryptAdminTotpSecret(totp.secret_enc), req.headers["x-admin-totp"]); } catch { valid = false; }
+      if (!valid) return { ok: false, status: 401, error: "totp_required", message: "Saisis le code de ton application d’authentification." };
+    }
+    return { ok: true, via: "session", role, user: publicUser(session.user) };
+  }
+  if (session && role && minRole) return { ok: false, status: 403, error: "admin_role_required", message: `Cette action exige le rôle ${minRole}.` };
   return {
     ok: false,
     status: 403,
@@ -10608,6 +10855,10 @@ async function requireAdmin(req) {
       ? "Accès admin requis. Utilise le token admin ou un compte admin."
       : "Ajoute ADMIN_TOKEN dans secret.dev pour gérer les accès premium manuels.",
   };
+}
+
+async function requireAdmin(req) {
+  return await requireAdminRole(req, "support");
 }
 
 // Marks an analysis as QA/verification traffic so it's excluded from calibration and
@@ -10837,10 +11088,11 @@ function cookieValue(req, name) {
   }
 }
 
-function setSessionCookie(res, token, req = null) {
+function setSessionCookie(res, token, req = null, expiresAt = null) {
   const forwardedProto = String(req?.headers?.["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
   const secure = env.COOKIE_SECURE === "true" || forwardedProto === "https" || env.NODE_ENV === "production" ? "; Secure" : "";
-  res.setHeader("Set-Cookie", `oracle_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${14 * 24 * 60 * 60}${secure}`);
+  const remainingSeconds = expiresAt ? Math.max(0, Math.floor((Date.parse(expiresAt) - Date.now()) / 1000)) : 14 * 24 * 60 * 60;
+  res.setHeader("Set-Cookie", `oracle_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${remainingSeconds}${secure}`);
 }
 
 function clearSessionCookie(res, req = null) {

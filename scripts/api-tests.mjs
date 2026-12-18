@@ -23,6 +23,7 @@ import { readFileSync, existsSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { createHmac } from "node:crypto";
 import { createServer as createNetServer } from "node:net";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -333,6 +334,103 @@ test("admin auto-trade console: demandes, autorisation live, réglages, décisio
   for (const action of ["auto_trade_approve", "auto_trade_live_authorization", "auto_trade_scalp_settings", "auto_trade_reject", "auto_trade_revoke"]) {
     assert.ok(audit.entries.some((entry) => entry.action === action && entry.target === userId), `missing ${action} audit event`);
   }
+});
+
+test("admin roles/settings/CSV: accès lecture seule, mutation support et entrée invalide", { skip: !hasSecrets && "needs secret.dev" }, async () => {
+  resetRateLimits();
+  const email = uniqueEmail("apitest_admin_role");
+  const signup = await postJson("/api/signup", { name: "Admin Role", email, password: "CorrectPass123!" });
+  const userId = signup.data.user.id;
+  assert.equal((await fetch(`${BASE}/api/admin/settings`)).status, 403);
+  assert.equal((await fetch(`${BASE}/api/admin/audit/export.csv`)).status, 403);
+  assert.equal((await postJson("/api/admin/members/role", { userId, role: "support" })).status, 403);
+
+  assert.equal((await postJson("/api/admin/members/role", { userId, role: "owner" }, { "X-Admin-Token": ADMIN_TOKEN })).status, 400);
+  const assignedRead = await postJson("/api/admin/members/role", { userId, role: "lecture_seule" }, { "X-Admin-Token": ADMIN_TOKEN });
+  assert.equal(assignedRead.status, 200);
+  const login = await postJson("/api/login", { email, password: "CorrectPass123!" });
+  const loginRes = await fetch(`${BASE}/api/login`, { method: "POST", headers: { "Content-Type": "application/json", Connection: "close" }, body: JSON.stringify({ email, password: "CorrectPass123!" }) });
+  assert.equal(login.status, 200);
+  const setCookie = loginRes.headers.get("set-cookie");
+  const cookie = setCookie.split(";")[0];
+  const maxAge = Number(setCookie.match(/Max-Age=(\d+)/)?.[1]);
+  assert.ok(maxAge > 0 && maxAge <= 8 * 60 * 60, "admin session cookie expires within eight hours");
+  const readHeaders = { Cookie: cookie };
+  assert.equal((await fetch(`${BASE}/api/admin/settings`, { headers: readHeaders })).status, 200);
+  assert.equal((await fetch(`${BASE}/api/admin/trading-status`, { headers: readHeaders })).status, 200);
+  assert.equal((await postJson("/api/admin/settings", { key: "trade_daily_order_cap", value: 5 }, readHeaders)).status, 403);
+
+  assert.equal((await postJson("/api/admin/members/role", { userId, role: "support" }, { "X-Admin-Token": ADMIN_TOKEN })).status, 200);
+  const supportLogin = await fetch(`${BASE}/api/login`, { method: "POST", headers: { "Content-Type": "application/json", Connection: "close" }, body: JSON.stringify({ email, password: "CorrectPass123!" }) });
+  const supportCookie = supportLogin.headers.get("set-cookie").split(";")[0];
+  const supportSettings = await fetch(`${BASE}/api/admin/settings`, { headers: { Cookie: supportCookie } }).then((res) => res.json());
+  const supportCap = supportSettings.settings.trade_daily_order_cap;
+  assert.equal((await postJson("/api/admin/settings", { key: "trade_daily_order_cap", value: Math.min(200, supportCap + 1) }, { Cookie: supportCookie })).status, 200);
+  await postJson("/api/admin/settings", { key: "trade_daily_order_cap", value: supportCap }, { Cookie: supportCookie });
+
+  const asSuper = await postJson("/api/admin/members/role", { userId, role: "super_admin" }, { "X-Admin-Token": ADMIN_TOKEN });
+  assert.equal(asSuper.status, 200);
+  assert.equal((await fetch(`${BASE}/api/admin/settings`, { headers: readHeaders })).status, 403, "role changes revoke all existing sessions");
+  const nextLoginRes = await fetch(`${BASE}/api/login`, { method: "POST", headers: { "Content-Type": "application/json", Connection: "close" }, body: JSON.stringify({ email, password: "CorrectPass123!" }) });
+  const adminCookie = nextLoginRes.headers.get("set-cookie").split(";")[0];
+  const adminHeaders = { Cookie: adminCookie };
+  const settings = await fetch(`${BASE}/api/admin/settings`, { headers: adminHeaders }).then((res) => res.json());
+  assert.equal(settings.ok, true);
+  assert.equal(Object.hasOwn(settings, "ADMIN_TOKEN"), false);
+  const invalidCap = await postJson("/api/admin/settings", { key: "trade_daily_order_cap", value: 201 }, adminHeaders);
+  assert.equal(invalidCap.status, 400);
+  const originalCap = settings.settings.trade_daily_order_cap;
+  const saved = await postJson("/api/admin/settings", { key: "trade_daily_order_cap", value: Math.min(200, originalCap + 1) }, adminHeaders);
+  assert.equal(saved.status, 200);
+  await postJson("/api/admin/settings", { key: "trade_daily_order_cap", value: originalCap }, adminHeaders);
+
+  const csv = await fetch(`${BASE}/api/admin/audit/export.csv?limit=10`, { headers: adminHeaders });
+  assert.equal(csv.status, 200);
+  assert.match(csv.headers.get("content-type"), /text\/csv/);
+  assert.match(await csv.text(), /"at","actor","action","target","detail","ip"/);
+  assert.equal((await fetch(`${BASE}/api/admin/audit/export.csv?limit=0`, { headers: adminHeaders })).status, 400);
+});
+
+function apiTestBase32Decode(input) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"; let bits = 0; let value = 0; const output = [];
+  for (const character of input) { value = (value << 5) | alphabet.indexOf(character); bits += 5; if (bits >= 8) { output.push((value >>> (bits - 8)) & 255); bits -= 8; } }
+  return Buffer.from(output);
+}
+
+function apiTestTotp(secret, at = Date.now()) {
+  const counter = Buffer.alloc(8); counter.writeBigUInt64BE(BigInt(Math.floor(at / 30_000)));
+  const digest = createHmac("sha1", apiTestBase32Decode(secret)).update(counter).digest();
+  const offset = digest[digest.length - 1] & 15;
+  return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, "0");
+}
+
+test("admin TOTP: session-only enrollment, invalid code refused, RFC 6238 enforced", { skip: !hasSecrets && "needs secret.dev" }, async () => {
+  resetRateLimits();
+  assert.equal((await postJson("/api/admin/2fa/enroll", {}, { "X-Admin-Token": ADMIN_TOKEN })).status, 403);
+  assert.equal((await postJson("/api/admin/2fa/verify", { code: "123456" })).status, 403);
+  assert.equal((await postJson("/api/admin/2fa/reset", { userId: "usr_absent" })).status, 403);
+  const email = uniqueEmail("apitest_admin_totp");
+  const signup = await postJson("/api/signup", { name: "TOTP Admin", email, password: "CorrectPass123!" });
+  const userId = signup.data.user.id;
+  await postJson("/api/admin/members/role", { userId, role: "super_admin" }, { "X-Admin-Token": ADMIN_TOKEN });
+  const loginRes = await fetch(`${BASE}/api/login`, { method: "POST", headers: { "Content-Type": "application/json", Connection: "close" }, body: JSON.stringify({ email, password: "CorrectPass123!" }) });
+  const cookie = loginRes.headers.get("set-cookie").split(";")[0];
+  const headers = { Cookie: cookie };
+  const enrollment = await postJson("/api/admin/2fa/enroll", {}, headers);
+  assert.equal(enrollment.status, 200);
+  assert.match(enrollment.data.secret, /^[A-Z2-7]{32}$/);
+  assert.equal((await postJson("/api/admin/2fa/verify", { code: "000000" }, headers)).status, 400);
+  const code = apiTestTotp(enrollment.data.secret);
+  const verified = await postJson("/api/admin/2fa/verify", { code }, headers);
+  assert.equal(verified.status, 200);
+  const blocked = await fetch(`${BASE}/api/admin/settings`, { headers });
+  assert.equal(blocked.status, 401);
+  assert.equal((await blocked.json()).error, "totp_required");
+  const verifiedRead = await fetch(`${BASE}/api/admin/settings`, { headers: { ...headers, "X-Admin-TOTP": apiTestTotp(enrollment.data.secret) } });
+  assert.equal(verifiedRead.status, 200);
+  assert.equal((await postJson("/api/admin/2fa/reset", {}, { "X-Admin-Token": ADMIN_TOKEN })).status, 400);
+  assert.equal((await postJson("/api/admin/2fa/reset", { userId }, { "X-Admin-Token": ADMIN_TOKEN })).status, 200);
+  assert.equal((await fetch(`${BASE}/api/admin/settings`, { headers })).status, 200);
 });
 
 test("admin: member detail returns safe account telemetry", { skip: !hasSecrets && "needs secret.dev" }, async () => {
