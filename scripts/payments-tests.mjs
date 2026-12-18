@@ -188,7 +188,7 @@ async function orderForHttp(ctx, product = "smc_license") {
 test("webhook : signature valide livre la commande, une seule fois", async () => {
   const ctx = setup(HTTP_ENV);
   const order = await orderForHttp(ctx);
-  const hook = signedWebhook({ reference: order.id, status: "paid", amount: order.amount, id: "tx_1" });
+  const hook = signedWebhook({ reference: order.id, status: "paid", amount: order.amount, currency: "XOF", product: "smc_license", id: "tx_1" });
   const first = await ctx.call("POST", "/api/payments/webhook", hook);
   assert.equal(first.res.status, 200);
   const replay = await ctx.call("POST", "/api/payments/webhook", hook);
@@ -210,12 +210,24 @@ test("webhook : signature invalide, corps modifié et mode manuel refusés", asy
   assert.equal((await manual.call("POST", "/api/payments/webhook", hook)).res.status, 404);
 });
 
+test("webhook : une transaction rejouée sur une autre commande ne livre pas de seconde licence", async () => {
+  const ctx = setup(HTTP_ENV);
+  const firstOrder = await orderForHttp(ctx);
+  const secondOrder = await orderForHttp(ctx);
+  const first = signedWebhook({ reference: firstOrder.id, status: "paid", amount: firstOrder.amount, currency: "XOF", id: "tx_replay" });
+  assert.equal((await ctx.call("POST", "/api/payments/webhook", first)).res.status, 200);
+  const replay = signedWebhook({ reference: secondOrder.id, status: "paid", amount: secondOrder.amount, currency: "XOF", id: "tx_replay" });
+  assert.equal((await ctx.call("POST", "/api/payments/webhook", replay)).res.status, 409);
+  assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM mt5_licenses").get().n, 1);
+  assert.equal(ctx.db.prepare("SELECT status FROM payment_orders WHERE id = ?").get(secondOrder.id).status, "pending");
+});
+
 test("webhook : statut non payé ignoré, montant différent mis en vérification", async () => {
   const ctx = setup(HTTP_ENV);
   const order = await orderForHttp(ctx);
   const pending = await ctx.call("POST", "/api/payments/webhook", signedWebhook({ reference: order.id, status: "pending" }));
   assert.equal(pending.res.body.ignored, true);
-  const wrong = await ctx.call("POST", "/api/payments/webhook", signedWebhook({ reference: order.id, status: "paid", amount: 1 }));
+  const wrong = await ctx.call("POST", "/api/payments/webhook", signedWebhook({ reference: order.id, status: "paid", amount: 1, currency: "XOF", id: "tx_wrong_amount" }));
   assert.equal(wrong.res.body.review, true);
   assert.equal(ctx.db.prepare("SELECT status FROM payment_orders WHERE id = ?").get(order.id).status, "review");
   assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM mt5_licenses").get().n, 0);
@@ -223,6 +235,30 @@ test("webhook : statut non payé ignoré, montant différent mis en vérificatio
   const forced = await ctx.call("POST", "/api/admin/orders/mark-paid", { body: { orderId: order.id } });
   assert.equal(forced.res.status, 200);
   assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM mt5_licenses").get().n, 1);
+});
+
+test("webhook : montant ou devise manquants ou incorrects placent la commande en vérification", async () => {
+  for (const payload of [
+    { status: "paid", currency: "XOF", id: "tx_no_amount" },
+    { status: "paid", amount: 19900, id: "tx_no_currency" },
+    { status: "paid", amount: 19900, currency: "EUR", id: "tx_wrong_currency" },
+  ]) {
+    const ctx = setup(HTTP_ENV);
+    const order = await orderForHttp(ctx);
+    const result = await ctx.call("POST", "/api/payments/webhook", signedWebhook({ reference: order.id, ...payload }));
+    assert.equal(result.res.body.review, true);
+    assert.equal(ctx.db.prepare("SELECT status FROM payment_orders WHERE id = ?").get(order.id).status, "review");
+    assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM mt5_licenses").get().n, 0);
+  }
+});
+
+test("webhook : produit incompatible avec la commande n'accorde rien", async () => {
+  const ctx = setup(HTTP_ENV);
+  const order = await orderForHttp(ctx);
+  const result = await ctx.call("POST", "/api/payments/webhook", signedWebhook({ reference: order.id, status: "paid", amount: order.amount, currency: "XOF", product: "premium_monthly", id: "tx_wrong_product" }));
+  assert.equal(result.res.body.review, true);
+  assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM mt5_licenses").get().n, 0);
+  assert.equal(ctx.premiumCalls.length, 0);
 });
 
 test("checkout http : indisponible tant que le service n'est pas configuré", async () => {

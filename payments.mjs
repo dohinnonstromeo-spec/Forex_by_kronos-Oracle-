@@ -73,6 +73,13 @@ export const PAYMENT_SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_payment_orders_user ON payment_orders(user_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_payment_orders_status ON payment_orders(status, created_at)`,
+  `CREATE TABLE IF NOT EXISTS payment_webhook_events (
+    provider text NOT NULL,
+    provider_ref text NOT NULL,
+    order_id text NOT NULL,
+    created_at text NOT NULL,
+    PRIMARY KEY (provider, provider_ref)
+  )`,
   `CREATE TABLE IF NOT EXISTS mt5_licenses (
     id text PRIMARY KEY,
     order_id text,
@@ -209,7 +216,7 @@ export function createPaymentRoutes(deps) {
     } catch (error) {
       // On libère la réservation : le prochain webhook (ou l'admin) pourra réessayer.
       await sqlRun("UPDATE payment_orders SET fulfilled_at = NULL WHERE id = ?", [order.id]);
-      deps.log?.("payments-fulfil", `livraison de la commande ${order.id} échouée (${error.message})`);
+      deps.log?.("payments-fulfil", `livraison de la commande ${order.id} échouée`);
       throw error;
     }
   }
@@ -337,7 +344,12 @@ export function createPaymentRoutes(deps) {
     } catch (error) {
       return sendJson(res, error.status || 400, { ok: false, error: error.message || "invalid_body" });
     }
-    const verified = await provider.verifyWebhook({ headers: req.headers, rawBody });
+    let verified;
+    try {
+      verified = await provider.verifyWebhook({ headers: req.headers, rawBody });
+    } catch {
+      return sendJson(res, 400, { ok: false, error: "invalid_webhook" });
+    }
     if (!verified.ok) {
       const status = verified.error === "invalid_signature" ? 401 : 400;
       return sendJson(res, status, { ok: false, error: verified.error || "invalid_webhook" });
@@ -346,16 +358,32 @@ export function createPaymentRoutes(deps) {
     if (!order) return sendJson(res, 404, { ok: false, error: "order_not_found" });
     if (!verified.paid) return sendJson(res, 200, { ok: true, ignored: true });
 
-    if (verified.amount !== null && Math.abs(verified.amount - Number(order.amount)) > 0.01) {
+    const expectedProduct = getProducts()[order.product];
+    if (!expectedProduct || verified.amount === null || Math.abs(verified.amount - Number(order.amount)) > 0.01
+      || !verified.currency || verified.currency !== String(order.currency).toUpperCase()
+      || (verified.product && verified.product !== order.product)) {
       // Montant différent de la commande : on ne livre rien automatiquement.
       await sqlRun("UPDATE payment_orders SET status = 'review', updated_at = ? WHERE id = ? AND status = 'pending'", [nowIso(), order.id]);
       deps.log?.("payments-webhook", `montant inattendu pour la commande ${order.id}`);
       return sendJson(res, 200, { ok: true, review: true });
     }
+    if (!verified.providerRef || verified.providerRef.length > 200) {
+      return sendJson(res, 400, { ok: false, error: "invalid_webhook" });
+    }
+    const eventClaim = await sqlRun(
+      "INSERT INTO payment_webhook_events (provider, provider_ref, order_id, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (provider, provider_ref) DO NOTHING",
+      [provider.name, verified.providerRef, order.id, nowIso()],
+    );
+    if (!changed(eventClaim)) {
+      const existingEvent = await sqlGet("SELECT order_id FROM payment_webhook_events WHERE provider = ? AND provider_ref = ?", [provider.name, verified.providerRef]);
+      if (existingEvent?.order_id === order.id) return sendJson(res, 200, { ok: true, duplicate: true });
+      return sendJson(res, 409, { ok: false, error: "duplicate_transaction" });
+    }
     try {
       const result = await markPaidAndFulfil(order.id, verified.providerRef || null);
       return sendJson(res, result.ok ? 200 : result.status || 409, result.ok ? { ok: true } : { ok: false, error: result.error });
     } catch {
+      await sqlRun("DELETE FROM payment_webhook_events WHERE provider = ? AND provider_ref = ? AND order_id = ?", [provider.name, verified.providerRef, order.id]);
       // 500 : le service de paiement réessaiera, la livraison est idempotente.
       return sendJson(res, 500, { ok: false, error: "fulfilment_failed" });
     }
