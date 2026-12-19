@@ -21,6 +21,7 @@ export const ADMIN_ROLES = Object.freeze({
 
 export function adminPermissionForPath(pathname) {
   if (["/api/admin/login", "/api/admin/login/2fa", "/api/admin/logout", "/api/admin/invite/accept"].includes(pathname)) return null;
+  if (pathname === "/api/admin/v2/overview" || pathname === "/api/admin/audit") return "overview";
   if (/^\/api\/admin\/(members|grant-premium|revoke-premium)(\/|$)/.test(pathname)) return "membres";
   if (/^\/api\/admin\/site-content\//.test(pathname)) return "contenu";
   if (/^\/api\/admin\/trading-(pause|status)$/.test(pathname)) return "robot_pause";
@@ -38,6 +39,7 @@ export function adminPermissionForPath(pathname) {
 export function roleHasPermission(role, permission, method = "GET") {
   if (!Object.hasOwn(ADMIN_ROLES, role)) return false;
   if (permission === "self") return true;
+  if (permission === "overview") return role === "super_admin" || role === "admin" || (role === "lecture_seule" && !["POST", "PUT", "PATCH", "DELETE"].includes(String(method).toUpperCase()));
   if (role === "lecture_seule") return !["POST", "PUT", "PATCH", "DELETE"].includes(String(method).toUpperCase());
   return ADMIN_ROLES[role].includes(permission);
 }

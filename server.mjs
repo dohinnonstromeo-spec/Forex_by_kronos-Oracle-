@@ -2894,6 +2894,62 @@ async function handleApi(req, res, url) {
   }
   if (await adminSecurity.route(req, res, url)) return;
 
+  if (url.pathname === "/api/admin/audit") {
+    if (req.method !== "GET") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+    const requestedLimit = Number(url.searchParams.get("limit") || 100);
+    const rows = await readAdminAudit({ run: sqlRun, all: sqlAll }, Number.isFinite(requestedLimit) ? requestedLimit : 100);
+    return sendJson(res, 200, { entries: rows.map(({ at, actor, action, target, ip }) => ({ at, actor, action, target, ip })) });
+  }
+
+  if (url.pathname === "/api/admin/v2/overview") {
+    if (req.method !== "GET") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+    await ensureRelationalTables();
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const today = new Date(now); today.setUTCHours(0, 0, 0, 0);
+    const sevenDaysAgo = new Date(today); sevenDaysAgo.setUTCDate(sevenDaysAgo.getUTCDate() - 6);
+    const seriesStart = new Date(today); seriesStart.setUTCDate(seriesStart.getUTCDate() - 13);
+    const thirtyDaysAgo = new Date(now); thirtyDaysAgo.setUTCDate(thirtyDaysAgo.getUTCDate() - 30);
+    const [members, premium, revenue, ordersToday, signupRows, revenueRows, auditRows] = await Promise.all([
+      sqlGet("SELECT COUNT(*) AS total, SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS new7d FROM users", [sevenDaysAgo.toISOString()]),
+      sqlGet("SELECT COUNT(*) AS n FROM users WHERE plan = 'premium' AND (premium_until IS NULL OR premium_until > ?)", [nowIso]),
+      sqlGet("SELECT COALESCE(SUM(amount), 0) AS total FROM payment_orders WHERE status = 'paid' AND currency = 'XOF' AND paid_at >= ?", [thirtyDaysAgo.toISOString()]),
+      sqlGet("SELECT COUNT(*) AS n FROM trade_orders WHERE confirmed_at >= ? AND status IN ('SENT','FAILED','DELIVERY_UNKNOWN')", [today.toISOString()]),
+      sqlAll("SELECT created_at FROM users WHERE created_at >= ?", [seriesStart.toISOString()]),
+      sqlAll("SELECT amount, paid_at FROM payment_orders WHERE status = 'paid' AND currency = 'XOF' AND paid_at >= ?", [seriesStart.toISOString()]),
+      readAdminAudit({ run: sqlRun, all: sqlAll }, 8),
+    ]);
+    const dayKey = (value) => String(value || "").slice(0, 10);
+    const signupByDay = new Map();
+    for (const row of signupRows) signupByDay.set(dayKey(row.created_at), (signupByDay.get(dayKey(row.created_at)) || 0) + 1);
+    const revenueByDay = new Map();
+    for (const row of revenueRows) revenueByDay.set(dayKey(row.paid_at), (revenueByDay.get(dayKey(row.paid_at)) || 0) + Number(row.amount || 0));
+    const dates = Array.from({ length: 14 }, (_, index) => {
+      const date = new Date(seriesStart); date.setUTCDate(date.getUTCDate() + index); return date.toISOString().slice(0, 10);
+    });
+    const databaseStatus = await sqlGet("SELECT 1 AS ok").then(() => "ok").catch(() => "bad");
+    const paymentConfigured = String(env.PAYMENT_PROVIDER || "manual").toLowerCase() !== "http"
+      || Boolean(env.PAYMENT_API_BASE_URL && env.PAYMENT_API_KEY && env.PAYMENT_WEBHOOK_SECRET);
+    const services = [
+      { name: "Base de données", status: databaseStatus },
+      { name: "Broker (MetaApi)", status: BROKER_CONFIGURED ? "ok" : "warn" },
+      { name: "Paiements", status: paymentConfigured ? "ok" : "warn" },
+      { name: "Emails", status: env.RESEND_API_KEY ? "ok" : "warn" },
+      { name: "Robot", status: schedulersStarted ? "ok" : "warn" },
+    ];
+    const paused = (await getAppSetting("trading_paused", "false")) === "true";
+    return sendJson(res, 200, {
+      members: { total: Number(members?.total || 0), new7d: Number(members?.new7d || 0) },
+      premium: Number(premium?.n || 0),
+      revenue30d: Math.round(Number(revenue?.total || 0)),
+      ordersToday: Number(ordersToday?.n || 0),
+      robot: { paused },
+      services,
+      series: { signups: dates.map((date) => signupByDay.get(date) || 0), revenue: dates.map((date) => Math.round(revenueByDay.get(date) || 0)) },
+      activity: auditRows.map(({ at, actor, action, target }) => ({ at, actor, action, target })),
+    });
+  }
+
   if (await handlePaymentRoute(req, res, url)) return;
 
 
@@ -13269,6 +13325,16 @@ async function serveStatic(res, pathname, req = null) {
   if ((pathname === "/admin-health" || pathname === "/admin-health.html") && env.ADMIN_HEALTH_PUBLIC !== "true") {
     sendJson(res, 404, { error: "not_found" });
     return;
+  }
+  if (pathname === "/command-center" || pathname.startsWith("/command-center/")) {
+    const requestUrl = new URL(req?.url || pathname, "http://localhost");
+    if (IS_PRODUCTION && requestUrl.searchParams.get("demo") === "1") {
+      requestUrl.searchParams.delete("demo");
+      if (requestUrl.pathname === "/command-center") requestUrl.pathname = "/command-center/";
+      return sendRedirect(res, requestUrl.pathname + requestUrl.search);
+    }
+    if (pathname === "/command-center") return sendRedirect(res, "/command-center/" + requestUrl.search);
+    pathname = pathname === "/command-center/" ? "/admin/index.html" : "/admin/" + pathname.slice("/command-center/".length);
   }
   if (pathname === "/admin" || pathname === "/admin/") pathname = "/admin/index.html";
   if (pathname === "/admin/login") pathname = "/admin/login.html";

@@ -26,7 +26,7 @@
         form.elements.code.focus();
         return;
       }
-      location.assign("/admin/");
+      location.assign("/command-center/");
     } catch (cause) {
       error.textContent = cause.message || "Connexion impossible.";
       error.hidden = false;

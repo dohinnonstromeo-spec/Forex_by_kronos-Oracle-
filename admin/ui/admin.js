@@ -293,5 +293,18 @@ document.addEventListener("keydown", (e) => {
 });
 window.addEventListener("hashchange", render);
 try { applyTheme(localStorage.getItem("cc-theme") || "Nuit dorée"); } catch (e) { applyTheme("Nuit dorée"); }
-shell(); render();
+async function loadAdminIdentity() {
+  if (state.demo) return;
+  try {
+    const result = await api("/api/admin/v2/me");
+    const fullName = String(result.user?.name || result.user?.email || "Administrateur").trim().slice(0, 120);
+    state.name = fullName.split(/\s+/)[0] || "Administrateur";
+    const avatar = $("#top .avatar");
+    if (avatar) { avatar.textContent = state.name.slice(0, 1); avatar.title = state.name; }
+    await render();
+  } catch (error) {
+    if (error.message === "admin_auth_required") location.assign("/command-center/login");
+  }
+}
+shell(); render(); loadAdminIdentity();
 })();
