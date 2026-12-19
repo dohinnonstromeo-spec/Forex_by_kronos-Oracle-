@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { PAGES, render, replaceRegion, syncAll } from "./sync-chrome.mjs";
+import { PAGES, buildPage, render, replaceRegion, syncAll } from "./sync-chrome.mjs";
 
 const root = new URL("../", import.meta.url);
 const read = (file) => readFile(new URL(file, root), "utf8");
@@ -13,6 +13,14 @@ const adminPages = Object.entries(PAGES).filter(([, config]) => config.nav === "
 
 test("toutes les pages sont à jour avec les modèles", async () => {
   assert.deepEqual(await syncAll({ write: false }), []);
+});
+
+test("pages en fins de ligne Windows (CRLF) : toujours à jour, et le CRLF est conservé", async () => {
+  for (const file of Object.keys(PAGES)) {
+    const source = (await read(file)).replace(/\r\n/g, "\n").replace(/\n/g, "\r\n");
+    const built = await buildPage(file, source);
+    assert.equal(built, source, `${file} (CRLF) devrait être à jour`);
+  }
 });
 
 test("render : variable vide supprime la ligne, indentation reprise, variable inconnue refusée", () => {
@@ -104,5 +112,38 @@ test("chaque ancre du menu existe sur l'accueil", async () => {
     for (const [, id] of html.matchAll(/href="\/#([^"]+)"/g)) {
       assert.ok(home.includes(`id="${id}"`), `${name} : l'ancre #${id} n'existe pas sur l'accueil`);
     }
+  }
+});
+
+test("couche de design Viceinté : chaque page charge la feuille de style, le script et le logo", async () => {
+  for (const file of Object.keys(PAGES)) {
+    const html = await readFile(new URL(file, root), "utf8");
+    assert.match(html, /\/assets\/viceinte-design\.css/, `${file} : feuille de style absente`);
+    assert.match(html, /\/assets\/viceinte-ui\.js/, `${file} : script absent`);
+    assert.match(html, /class="[^"]*vx-brand/, `${file} : logo Viceinté absent`);
+  }
+});
+
+test("polices hébergées : aucun appel à Google Fonts dans les feuilles de style", async () => {
+  for (const css of ["oracle-extras.css", "viceinte-design.css"]) {
+    assert.doesNotMatch(await readFile(new URL(`assets/${css}`, root), "utf8"), /fonts\.googleapis\.com/);
+  }
+  for (const font of ["space-grotesk-latin-wght-normal", "manrope-latin-wght-normal", "space-mono-latin-400-normal", "space-mono-latin-700-normal"]) {
+    const file = await readFile(new URL(`assets/fonts/${font}.woff2`, root));
+    assert.ok(file.length > 5000, `${font}.woff2 manquant ou vide`);
+  }
+});
+
+test("accueil : feuille de style et script propres à l'accueil, illustration SMC et blocs de fonctions présents", async () => {
+  const html = await readFile(new URL("index.html", root), "utf8");
+  assert.match(html, /\/assets\/viceinte-home\.css/);
+  assert.match(html, /\/assets\/viceinte-home\.js/);
+  assert.match(html, /data-vx-chart/);
+  assert.match(html, /id="fonctions"/);
+  assert.match(html, /href="#fonctions"/);
+  assert.match(html, /id="graphique"/);
+  // Les repères utilisés par les scripts existants doivent rester en place.
+  for (const hook of ["data-home-metric=\"precision\"", "data-market-row=\"EUR/USD\"", "data-home-sparks", "data-home-news", "home-performance-panel", "id=\"signaux\"", "id=\"pricing\""]) {
+    assert.ok(html.includes(hook), `repère manquant dans l'accueil : ${hook}`);
   }
 });

@@ -4,18 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Administration complète · Oracle Forex</title>
-  <meta name="description" content="Espace admin complet Oracle Forex : comptes premium, coupe-circuit trading, robot Kronos et contenu du site.">
+  <meta name="description" content="Espace admin complet Oracle Forex : comptes premium, coupe-circuit trading, robot Viceinté et contenu du site.">
   <meta name="robots" content="noindex, nofollow">
   <link rel="stylesheet" href="/assets/styles-nTlncI0E.css">
   <link rel="stylesheet" href="/assets/oracle-extras.css">
+  <link rel="stylesheet" href="/assets/viceinte-design.css">
 </head>
 <body class="oracle-page auth-page">
   <!-- @chrome:nav:start (généré par scripts/sync-chrome.mjs : ne pas modifier à la main) -->
   <nav class="oracle-nav" aria-label="Navigation d'administration">
     <div class="oracle-nav-inner">
-      <a href="/" class="oracle-brand">
-        <span class="oracle-logo">O</span>
-        <span>ORACLE <span class="text-amber-neon">FOREX</span></span>
+      <a href="/" class="oracle-brand vx-brand" aria-label="Viceinté, accueil">
+        <span class="vx-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="20" height="20" fill="none"><path d="M7 8.5 15.2 24 25 7" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="25" cy="7" r="2.3" fill="currentColor"/></svg></span>
+        <span class="vx-word"><b>VICEINTÉ</b><small>Oracle Forex</small></span>
       </a>
       <div class="oracle-links">
         <a href="/premium-admin">Accès Premium</a>
@@ -52,7 +53,7 @@
               <nav class="oracle-tabs-nav" role="tablist" aria-label="Sections d'administration" aria-orientation="horizontal">
         <button type="button" class="oracle-tabs-btn" data-tab-btn="accounts" role="tab"><span data-icon="user"></span>Comptes &amp; accès</button>
         <button type="button" class="oracle-tabs-btn" data-tab-btn="circuit" role="tab"><span data-icon="alertTriangle"></span>Coupe-circuit</button>
-        <button type="button" class="oracle-tabs-btn" data-tab-btn="robot" role="tab"><span data-icon="zap"></span>Robot Kronos</button>
+        <button type="button" class="oracle-tabs-btn" data-tab-btn="robot" role="tab"><span data-icon="zap"></span>Robot Viceinté</button>
         <button type="button" class="oracle-tabs-btn" data-tab-btn="content" role="tab"><span data-icon="paperclip"></span>Contenu du site</button>
       </nav>
 
@@ -111,7 +112,7 @@
 
       <div class="oracle-tabs-panel" data-tab-panel="robot" hidden>
         <section class="auth-card premium-admin-card">
-          <p class="analysis-kicker">Robot Kronos</p>
+          <p class="analysis-kicker">Robot Viceinté</p>
           <h2 class="analysis-title">Demandes de trading automatique</h2>
           <p class="analysis-subtitle">Approuve individuellement qui a le droit d'utiliser le mode 100% automatique -- chaque approbation fixe une durée, les paires autorisées et les limites de risque. Utilise le même token admin que ci-dessus.</p>
           <div class="premium-admin-actions">
@@ -145,5 +146,6 @@
   <script src="/assets/premium-admin.js" defer></script>
   <script src="/assets/admin-content.js" defer></script>
   <script src="/assets/nav-active.js" defer></script>
+  <script src="/assets/viceinte-ui.js" defer></script>
 </body>
 </html>

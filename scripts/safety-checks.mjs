@@ -924,7 +924,7 @@ function requestOriginForTest(req, runtimeEnv = {}, runtimePort = 4174) {
       // Production fallback below remains safe when configuration is invalid.
     }
   }
-  if (runtimeEnv.NODE_ENV === "production") return "https://forex-by-kronos-oracle.onrender.com";
+  if (runtimeEnv.NODE_ENV === "production") return "https://viceinte-oracle.onrender.com";
   const forwardedProto = String(req?.headers?.["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
   const protocol = forwardedProto === "https" || runtimeEnv.NODE_ENV === "production" ? "https" : "http";
   const candidateHost = String(req?.headers?.host || ("127.0.0.1:" + runtimePort));
@@ -934,7 +934,7 @@ function requestOriginForTest(req, runtimeEnv = {}, runtimePort = 4174) {
 
 check(
   "production ignores an attacker-controlled Host header",
-  requestOriginForTest({ headers: { host: "evil.example/reset" } }, { NODE_ENV: "production" }) === "https://forex-by-kronos-oracle.onrender.com",
+  requestOriginForTest({ headers: { host: "evil.example/reset" } }, { NODE_ENV: "production" }) === "https://viceinte-oracle.onrender.com",
 );
 check(
   "configured PUBLIC_ORIGIN wins over request headers",
@@ -942,7 +942,7 @@ check(
 );
 check(
   "invalid production PUBLIC_ORIGIN still falls back to the safe canonical origin",
-  requestOriginForTest({ headers: { host: "evil.example" } }, { NODE_ENV: "production", PUBLIC_ORIGIN: "javascript:alert(1)" }) === "https://forex-by-kronos-oracle.onrender.com",
+  requestOriginForTest({ headers: { host: "evil.example" } }, { NODE_ENV: "production", PUBLIC_ORIGIN: "javascript:alert(1)" }) === "https://viceinte-oracle.onrender.com",
 );
 check(
   "development keeps a valid local Host for reset-link testing",

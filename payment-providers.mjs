@@ -74,7 +74,21 @@ function firstString(...values) {
   return "";
 }
 
-function createHttpProvider(env) {
+// Cherche dans un JSON (même imbriqué) la première valeur d'une des clés données.
+function deepFind(value, keys, depth = 0) {
+  if (!value || typeof value !== "object" || depth > 5) return undefined;
+  for (const key of keys) {
+    const found = value[key];
+    if (found !== undefined && found !== null && typeof found !== "object" && found !== "") return found;
+  }
+  for (const child of Object.values(value)) {
+    const found = deepFind(child, keys, depth + 1);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+function createHttpProvider(env, { name = "http", extraHeaders = {}, webhookToken = "", tolerantWebhook = false } = {}) {
   const baseUrl = String(env.PAYMENT_API_BASE_URL || "").trim().replace(/\/+$/, "");
   const apiKey = String(env.PAYMENT_API_KEY || "").trim();
   const createPath = String(env.PAYMENT_CREATE_PATH || "/checkout").trim();
@@ -85,10 +99,10 @@ function createHttpProvider(env) {
   const paidStatuses = listFromEnv(env.PAYMENT_PAID_STATUSES, DEFAULT_PAID_STATUSES);
   const timeoutMs = Math.max(2000, Math.min(60_000, Number(env.PAYMENT_TIMEOUT_MS) || 15_000));
 
-  const configured = Boolean(/^https:\/\//i.test(baseUrl) && apiKey && webhookSecret);
+  const configured = Boolean(/^https:\/\//i.test(baseUrl) && apiKey && (webhookSecret || webhookToken));
 
   return {
-    name: "http",
+    name,
     mode: "redirect",
     isConfigured: () => configured,
     async createCheckout({ order, product, user, returnUrl, callbackUrl }) {
@@ -105,6 +119,7 @@ function createHttpProvider(env) {
         metadata: { order_id: order.id, product: order.product },
       };
       const headers = { "Content-Type": "application/json", Accept: "application/json" };
+      Object.assign(headers, extraHeaders);
       headers[authHeader] = authScheme ? `${authScheme} ${apiKey}` : apiKey;
       const response = await fetch(`${baseUrl}${createPath.startsWith("/") ? "" : "/"}${createPath}`, {
         method: "POST",
@@ -127,11 +142,17 @@ function createHttpProvider(env) {
       const providerRef = firstString(data.id, data.reference, data.transaction_id, data.data?.id, data.data?.transaction_id);
       return { url, providerRef };
     },
-    async verifyWebhook({ headers = {}, rawBody = "" }) {
+    async verifyWebhook({ headers = {}, rawBody = "", query = null }) {
       if (!configured) return { ok: false, error: "payment_provider_not_configured" };
-      const signature = headers[signatureHeader];
-      if (!verifyHmacSignature(webhookSecret, rawBody, Array.isArray(signature) ? signature[0] : signature)) {
-        return { ok: false, error: "invalid_signature" };
+      if (webhookToken) {
+        // Jeton secret placé dans l'adresse enregistrée chez le service : …/webhook?k=JETON
+        const provided = String(query?.get?.("k") || "");
+        if (!provided || !safeEqualText(provided, webhookToken)) return { ok: false, error: "invalid_token" };
+      } else {
+        const signature = headers[signatureHeader];
+        if (!verifyHmacSignature(webhookSecret, rawBody, Array.isArray(signature) ? signature[0] : signature)) {
+          return { ok: false, error: "invalid_signature" };
+        }
       }
       let body;
       try {
@@ -139,11 +160,17 @@ function createHttpProvider(env) {
       } catch {
         return { ok: false, error: "invalid_json" };
       }
+      // Mode tolérant (iKeePay) : on retrouve notre numéro de commande où qu'il soit dans le message.
+      const orderMatch = tolerantWebhook ? rawBody.match(/\bord_[0-9a-f]{16}\b/) : null;
       const orderId = firstString(
         body.reference, body.metadata?.order_id, body.data?.reference, body.data?.metadata?.order_id, body.order_id,
+        orderMatch?.[0],
       );
-      const status = firstString(body.status, body.data?.status, body.event).toLowerCase();
-      const rawAmount = body.amount ?? body.data?.amount;
+      const status = firstString(
+        body.status, body.data?.status, body.event,
+        tolerantWebhook ? deepFind(body, ["status", "state", "payment_status", "transaction_status"]) : "",
+      ).toLowerCase();
+      const rawAmount = body.amount ?? body.data?.amount ?? (tolerantWebhook ? deepFind(body, ["amount", "montant", "total"]) : undefined);
       const amount = rawAmount === undefined || rawAmount === null || rawAmount === "" ? null : Number(rawAmount);
       return {
         ok: Boolean(orderId),
@@ -151,14 +178,49 @@ function createHttpProvider(env) {
         orderId,
         paid: paidStatuses.includes(status),
         amount: Number.isFinite(amount) ? amount : null,
-        providerRef: firstString(body.id, body.transaction_id, body.data?.id, body.data?.transaction_id),
+        providerRef: firstString(
+          body.id, body.transaction_id, body.data?.id, body.data?.transaction_id,
+          tolerantWebhook ? deepFind(body, ["transaction_id", "transactionId", "id"]) : "",
+        ),
       };
     },
   };
 }
 
+// iKeePay : même mécanique que le mode « http », alimentée par les variables IKEEPAY_*.
+//   IKEEPAY_SECRET_KEY   clé secrète (envoyée à l'API, sert aussi à vérifier le webhook)
+//   IKEEPAY_PUBLIC_KEY   clé publique (envoyée en en-tête IKEEPAY_PUBLIC_KEY_HEADER)
+//   IKEEPAY_API_BASE_URL adresse de l'API iKeePay (https://…) : obligatoire
+//   IKEEPAY_WEBHOOK_TOKEN jeton secret (long, aléatoire) ajouté à l'adresse du webhook : …/api/payments/webhook?k=JETON
+// Facultatives, à ajuster d'après la doc iKeePay : IKEEPAY_CREATE_PATH, IKEEPAY_AUTH_HEADER,
+// IKEEPAY_AUTH_SCHEME, IKEEPAY_PUBLIC_KEY_HEADER, IKEEPAY_WEBHOOK_SECRET,
+// IKEEPAY_WEBHOOK_SIGNATURE_HEADER, IKEEPAY_PAID_STATUSES, IKEEPAY_TIMEOUT_MS.
+function createIkeepayProvider(env) {
+  const pick = (key) => (env[`IKEEPAY_${key}`] === undefined ? undefined : env[`IKEEPAY_${key}`]);
+  const mapped = {
+    PAYMENT_API_BASE_URL: pick("API_BASE_URL"),
+    PAYMENT_API_KEY: pick("SECRET_KEY"),
+    PAYMENT_WEBHOOK_SECRET: pick("WEBHOOK_SECRET") || "",
+    PAYMENT_CREATE_PATH: pick("CREATE_PATH"),
+    PAYMENT_AUTH_HEADER: pick("AUTH_HEADER"),
+    PAYMENT_AUTH_SCHEME: pick("AUTH_SCHEME"),
+    PAYMENT_WEBHOOK_SIGNATURE_HEADER: pick("WEBHOOK_SIGNATURE_HEADER"),
+    PAYMENT_PAID_STATUSES: pick("PAID_STATUSES"),
+    PAYMENT_TIMEOUT_MS: pick("TIMEOUT_MS"),
+  };
+  const publicKey = String(pick("PUBLIC_KEY") || "").trim();
+  const publicHeader = String(pick("PUBLIC_KEY_HEADER") || "X-Public-Key").trim();
+  return createHttpProvider(mapped, {
+    name: "ikeepay",
+    extraHeaders: publicKey ? { [publicHeader]: publicKey } : {},
+    webhookToken: String(pick("WEBHOOK_TOKEN") || "").trim(),
+    tolerantWebhook: true,
+  });
+}
+
 export function resolvePaymentProvider(env = {}) {
   const name = String(env.PAYMENT_PROVIDER || "manual").trim().toLowerCase();
+  if (name === "ikeepay") return createIkeepayProvider(env);
   if (name === "http") return createHttpProvider(env);
   return createManualProvider(env);
 }

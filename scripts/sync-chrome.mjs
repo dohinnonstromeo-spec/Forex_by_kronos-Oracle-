@@ -55,7 +55,8 @@ export const PAGES = {
 const trimEnd = (text) => text.replace(/\s+$/, "");
 
 async function readPart(name) {
-  return trimEnd(await readFile(`${CHROME_DIR}${name}.html`, "utf8"));
+  // Les modèles peuvent être en fins de ligne Windows (CRLF) : on travaille toujours en LF.
+  return trimEnd((await readFile(`${CHROME_DIR}${name}.html`, "utf8")).replace(/\r\n/g, "\n"));
 }
 
 // Remplace chaque {{variable}} ; une variable seule sur sa ligne reprend
@@ -95,7 +96,10 @@ export function replaceRegion(html, name, content, file = "page") {
 export async function buildPage(file, source) {
   const config = PAGES[file];
   if (!config) throw new Error(`Page non configurée : ${file}`);
-  let html = source;
+  // Une page en CRLF (Windows, autocrlf) est traitée en LF puis rendue avec ses propres
+  // fins de ligne : sans cela, la vérification échouerait sur toutes les pages.
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  let html = source.replace(/\r\n/g, "\n");
 
   const pageLinks = config.pageLinks ? await readPart(config.pageLinks) : "";
   const links = render(await readPart("site-links"), { pageLinks });
@@ -112,7 +116,7 @@ export async function buildPage(file, source) {
     html = replaceRegion(html, "footer", render(await readPart("footer"), { copyrightKey: copyright.key, copyrightText: copyright.text }), file);
   }
   if (config.footer === "admin") html = replaceRegion(html, "footer", await readPart("footer-admin"), file);
-  return html;
+  return eol === "\n" ? html : html.replace(/\n/g, eol);
 }
 
 export async function syncAll({ write }) {
