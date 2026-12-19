@@ -754,8 +754,6 @@ test("public navigation aliases resolve and protected pages redirect", async () 
     "/confidentialite",
     "/mentions-legales",
     "/risques",
-    "/premium-admin",
-    "/admin-contenu",
   ];
   for (const page of publicPages) {
     const res = await fetch(`${BASE}${page}`);
@@ -767,8 +765,11 @@ test("public navigation aliases resolve and protected pages redirect", async () 
   assert.equal(dashboard.status, 302);
   assert.equal(dashboard.headers.get("location"), "/login");
 
-  const adminHealth = await fetch(`${BASE}/admin-health`, { redirect: "manual" });
-  assert.equal(adminHealth.status, 404);
+  for (const legacyPath of ["/premium-admin", "/premium-admin.html", "/admin-premium", "/admin-contenu", "/admin-contenu.html", "/admin-licences", "/admin-licences.html", "/admin-health", "/admin-health.html"]) {
+    const legacy = await fetch(`${BASE}${legacyPath}`, { redirect: "manual" });
+    assert.equal(legacy.status, 302, legacyPath);
+    assert.equal(legacy.headers.get("location"), "/command-center/", legacyPath);
+  }
 });
 test("admin site-content registry rejects anonymous access", async () => {
   const res = await fetch(`${BASE}/api/admin/site-content/registry`);

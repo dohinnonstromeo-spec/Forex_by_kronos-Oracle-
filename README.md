@@ -36,7 +36,8 @@ SUPABASE_URL=https://PROJECT_REF.supabase.co
 SUPABASE_SERVICE_ROLE_KEY=...
 SUPABASE_STATE_TABLE=oracle_app_state
 SUPABASE_TIMEOUT_MS=5000
-ADMIN_TOKEN=une_phrase_secrete_longue
+ADMIN_TOKEN=phrase_secrete_facultative
+ADMIN_2FA_ENCRYPTION_KEY=secret_aleatoire_32_caracteres_minimum
 PUBLIC_ORIGIN=https://forex-by-kronos-oracle.onrender.com
 RESEND_API_KEY=re_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 RESEND_FROM=Oracle Forex <noreply@domaine-verifie.example>
@@ -121,17 +122,46 @@ node scripts/restore.mjs --file backups/backup-2026-08-06T12-00-00-000Z.json --c
 
 `.github/workflows/ci.yml` vérifie la syntaxe de `server.mjs` et de `scripts/*.mjs`, puis démarre le serveur sans aucune clé API configurée (le chemin dégradé exact que traverse un dépôt fraîchement cloné ou une production partiellement en panne) et interroge `/`, `/api/health`, `/api/signals` et `/api/analyze-chart` pour vérifier qu'il répond sans planter.
 
-## Acces premium manuel
+## Command Center (administration)
 
-Avant de connecter le paiement, vous pouvez donner Premium à des testeurs :
+La console admin est disponible sur `/command-center/`. Elle rassemble les membres, la finance, les licences, le contenu, les thèmes, le robot, l'équipe et l'état des sauvegardes. La page exige une session administrateur et reste exclue de l'indexation.
 
-1. Ajoutez `ADMIN_TOKEN=...` dans `secret.dev` puis relancez `node server.mjs`.
-2. Demandez au testeur de creer un compte sur `/signup`.
-3. Ouvrez `/premium-admin`.
-4. Entrez le token admin, l'email du compte et la durée en jours.
+### Créer le premier super administrateur
 
-Les visiteurs anonymes et comptes free restent limites par quotas journaliers. Les comptes premium/admin sont illimites.
+1. Définissez `ADMIN_2FA_ENCRYPTION_KEY` dans `secret.dev` en local ou dans le gestionnaire de secrets de Render. Utilisez une valeur aléatoire d'au moins 32 caractères et conservez-la hors du dépôt.
+2. Dans un terminal interactif, exécutez `node scripts/create-admin.mjs --email admin@exemple.com`. Le script demande le nom et le mot de passe masqué; le mot de passe n'est ni passé dans la commande ni écrit dans le dépôt. Si le compte existe déjà, le script le promeut en super administrateur.
+3. Connectez-vous via `/admin/login`, puis activez la 2FA TOTP dans la console. Un super administrateur doit avoir la 2FA activée pour gérer l'équipe et autoriser le trading réel.
 
+### Rôles et sécurité
+
+- `super_admin` : toutes les permissions; 2FA obligatoire pour l'équipe et le trading réel.
+- `admin` : administration générale sans gestion d'équipe ni autorisation live.
+- `support` : membres et licences.
+- `finance` : paiements, commandes et catalogue.
+- `contenu` : contenu du site et thèmes.
+- `lecture_seule` : endpoints GET uniquement.
+
+`ADMIN_TOKEN` est un accès API de secours, il n'ouvre pas la console et ne peut pas autoriser le trading réel. Définissez `ADMIN_TOKEN_DISABLED=1` pour le désactiver. N'inscrivez aucune valeur secrète dans le dépôt.
+
+### Variables d'environnement admin
+
+- `ADMIN_2FA_ENCRYPTION_KEY` : clé dédiée au chiffrement des secrets TOTP, 32 caractères minimum; différente des clés broker.
+- `ADMIN_TOKEN` : facultatif, accès API de secours.
+- `ADMIN_TOKEN_DISABLED=1` : désactive cet accès de secours.
+- `DATABASE_URL` : base persistante partagée par les sessions admin, les journaux et les sauvegardes.
+- `BACKUP_DIR` : facultatif, dossier de sortie local pour `scripts/backup.mjs`.
+
+### Structure du code admin
+
+- `admin/index.html` et `admin/ui/` : interface de la console; JavaScript externe compatible avec `script-src 'self'`.
+- `admin/security.mjs` : sessions, permissions, 2FA, équipe et notifications admin.
+- `admin/permissions.mjs` : matrice des rôles et permissions.
+- `admin-audit.mjs` : journal d'audit commun.
+- `admin/*.mjs` : logique serveur découpée par domaine.
+
+### Sauvegardes
+
+Planifiez `node scripts/backup.mjs` avec un Render Cron Job ou un autre ordonnanceur et copiez les fichiers hors de l'hébergeur. Render utilise un disque éphémère pour le service web; une copie qui y reste ne protège pas les données d'un redéploiement. L'onglet Sauvegardes de la console lit `backup_log` et signale l'absence de réussite récente. La console ne restaure pas de sauvegarde; utilisez `scripts/restore.mjs` après vérification de l'archive.
 Quotas configurables:
 
 ```env

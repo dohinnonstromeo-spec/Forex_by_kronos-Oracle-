@@ -76,7 +76,8 @@ test("accueil : liens propres à l'accueil et en-tête conservés", async () => 
 test("pages d'administration : menu d'administration, pas de lien membre", async () => {
   for (const [file] of adminPages) {
     const html = await read(file);
-    assert.ok(html.includes('href="/admin-licences"') && html.includes('href="/admin-contenu"'), file);
+    assert.ok(html.includes('href="/command-center/"'), file);
+    assert.ok(!/href="\/(?:premium-admin|admin-premium|admin-contenu|admin-licences|admin-health)"/.test(html), file);
     assert.ok(!html.includes("data-nav-login"), `${file} ne doit pas avoir le menu public`);
   }
 });
@@ -91,7 +92,7 @@ test("chaque lien du menu partagé mène à une page ou une route qui existe", a
       const path = href.split("#")[0] || "/";
       if (path === "/") continue;
       const asFile = path.endsWith(".html") && (await read(path.slice(1)).then(() => true, () => false));
-      const asRoute = server.includes(`"${path}":`);
+      const asRoute = server.includes(`"${path}":`) || path === "/command-center/";
       assert.ok(asFile || asRoute, `${name} : le lien ${href} ne mène nulle part`);
     }
   }

@@ -13550,9 +13550,15 @@ function cacheControlFor(pathname, ext) {
   return "no-cache";
 }
 
+const LEGACY_ADMIN_PATHS = new Set([
+  "/premium-admin", "/premium-admin.html", "/admin-premium", "/admin-premium.html",
+  "/admin-contenu", "/admin-contenu.html", "/admin-licences", "/admin-licences.html",
+  "/admin-health", "/admin-health.html",
+]);
+
 async function serveStatic(res, pathname, req = null) {
-  if ((pathname === "/admin-health" || pathname === "/admin-health.html") && env.ADMIN_HEALTH_PUBLIC !== "true") {
-    sendJson(res, 404, { error: "not_found" });
+  if (LEGACY_ADMIN_PATHS.has(pathname)) {
+    sendRedirect(res, "/command-center/");
     return;
   }
   if (pathname === "/command-center" || pathname.startsWith("/command-center/")) {
@@ -13582,11 +13588,6 @@ async function serveStatic(res, pathname, req = null) {
     "/mot-de-passe-oublie": "/forgot-password.html",
     "/reset-password": "/reset-password.html",
     "/dashboard": "/dashboard.html",
-    "/premium-admin": "/premium-admin.html",
-    "/admin-premium": "/premium-admin.html",
-    "/admin-health": "/admin-health.html",
-    "/admin-contenu": "/admin-contenu.html",
-    "/admin-licences": "/admin-licences.html",
     "/indicateur-smc": "/indicateur-smc.html",
     "/smc": "/indicateur-smc.html",
     "/legal": "/legal.html",
