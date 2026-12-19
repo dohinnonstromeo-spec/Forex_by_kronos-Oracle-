@@ -61,7 +61,7 @@ async function main() {
   const hasTwoFactorEncryptionKey = String(env.ADMIN_2FA_ENCRYPTION_KEY || "").length >= 32;
   if (!hasTwoFactorEncryptionKey && !resetPasswordArg) throw new Error("Set ADMIN_2FA_ENCRYPTION_KEY (32 characters minimum) before creating an admin.");
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
-  const name = resetPasswordArg ? "" : (await prompt.question("Nom du super administrateur : ")).trim().slice(0, 120);
+  const name = resetPasswordArg ? "Administrateur" : (await prompt.question("Nom du super administrateur : ")).trim().slice(0, 120);
   prompt.close();
   if (!resetPasswordArg && name.length < 2) throw new Error("Name must contain at least 2 characters.");
   const password = await askHidden(`${resetPasswordArg ? "Nouveau mot de passe" : "Mot de passe"} (12 caractères minimum, saisie masquée) : `);
