@@ -268,7 +268,7 @@ const ROLE_VIEWS = {
   lecture_seule: ["dashboard"],
 };
 function visibleViews() {
-  const allowed = ROLE_VIEWS[state.role] || ROLE_VIEWS.lecture_seule;
+  const allowed = Object.hasOwn(ROLE_VIEWS, state.role) ? ROLE_VIEWS[state.role] : ROLE_VIEWS.lecture_seule; // null = tout (super_admin)
   return Object.entries(VIEWS).filter(([key]) => allowed === null || allowed.includes(key));
 }
 
