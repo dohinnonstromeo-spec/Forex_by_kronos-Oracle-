@@ -18,6 +18,7 @@ import {
 } from "./strategy-engines.mjs";
 import { createPaymentRoutes, PAYMENT_SCHEMA_STATEMENTS, resolveProducts } from "./payments.mjs";
 import { createAdminSecurity } from "./admin/security.mjs";
+import { consumeRobotAdminAttempt, publicLastBrokerError, robotOpeningBlockReason } from "./admin/robot-safety.mjs";
 import { adminPermissionForPath } from "./admin/permissions.mjs";
 import { hashPassword as hashPasswordCurrent, verifyPassword as verifyPasswordCurrent, passwordNeedsRehash } from "./admin/passwords.mjs";
 import { ensureAuditTable, listAdminAudit as readAdminAudit, logAdminAction as writeAdminAudit } from "./admin-audit.mjs";
@@ -1642,6 +1643,7 @@ function startRateLimitMapSweeper() {
       await sqlRun(`DELETE FROM rate_limit_attempts WHERE kind = 'signup' AND first_attempt_at < ?`, [signupCutoff]);
       await sqlRun(`DELETE FROM rate_limit_attempts WHERE kind = 'promo-check' AND first_attempt_at < ?`, [promoCutoff]);
       await sqlRun(`DELETE FROM rate_limit_attempts WHERE kind IN ('admin-finance-read', 'admin-finance-write') AND first_attempt_at < ?`, [promoCutoff]);
+      await sqlRun(`DELETE FROM rate_limit_attempts WHERE kind IN ('admin-robot-read', 'admin-robot-write') AND first_attempt_at < ?`, [promoCutoff]);
       const today = new Date().toISOString().slice(0, 10);
       await sqlRun(`DELETE FROM anonymous_usage WHERE date <> ?`, [today]);
       // recentLogs (logOnce's throttle map) grows slowly but permanently otherwise --
@@ -2576,8 +2578,13 @@ async function processAutoTradeForUser(account, signals, slot, newsRisk = null) 
     return recordAutoTradeStatus(userId, slot, "max_trades_per_day_reached", { maxTradesPerDay, tradesOpenedToday });
 
   const credentials = resolveBrokerCredentialsFromAccount(account, slot);
-  const accountInfo = credentials ? await getBrokerAccountInformation(credentials).catch(() => null) : null;
-  if (!accountInfo) return recordAutoTradeStatus(userId, slot, "broker_unreachable"); // fail closed: no confirmed broker state, no trade
+  let accountInfoError = null;
+  const accountInfo = credentials ? await getBrokerAccountInformation(credentials).catch((error) => { accountInfoError = publicBrokerError(error.message); return null; }) : null;
+  if (!accountInfo) {
+    await recordRobotBrokerFailure(account, slot, accountInfoError || "broker_unreachable");
+    return recordAutoTradeStatus(userId, slot, "broker_unreachable"); // fail closed: no confirmed broker state, no trade
+  }
+  await clearRobotBrokerFailure(account, slot);
   if (accountInfo.tradeAllowed === false) return recordAutoTradeStatus(userId, slot, "broker_trading_not_allowed");
   let sizingBalance = sizingBalanceForAccount(account, accountInfo);
   if (!(sizingBalance > 0)) return recordAutoTradeStatus(userId, slot, "broker_funds_unavailable");
@@ -2741,6 +2748,33 @@ function clampVolumeToSpec(rawVolume, specification) {
 // (deliberately conservative), sized either automatically (loss exactly
 // scalp_loss_limit_amount if the stop is hit) or to a fixed lot the admin
 // imposes.
+async function recordRobotBrokerFailure(account, slot, message = "broker_unreachable") {
+  const stamp = new Date().toISOString();
+  const statusColumn = slot === "live" ? "broker_live_last_check_status" : "broker_demo_last_check_status";
+  const atColumn = slot === "live" ? "broker_live_last_check_at" : "broker_demo_last_check_at";
+  const safeMessage = String(message || "broker_unreachable").replace(/[\r\n\u0000-\u001f]/g, " ").slice(0, 220);
+  await sqlRun(`UPDATE auto_trading_accounts SET ${statusColumn} = ?, ${atColumn} = ? WHERE user_id = ?`, [`error: ${safeMessage}`, stamp, account.user_id]);
+  const open = await sqlGet(
+    `SELECT COUNT(*) AS n FROM trade_orders o
+     WHERE o.user_id = ? AND o.broker_slot = ? AND o.status = 'SENT'`,
+    [account.user_id, slot],
+  );
+  if (!(Number(open?.n) > 0)) return;
+  await adminSecurity.ensureSchema();
+  const target = `${account.user_id}:${slot}`;
+  const prior = await sqlGet("SELECT at FROM admin_notifications WHERE kind = 'robot_broker_disconnected' AND target = ? ORDER BY at DESC LIMIT 1", [target]);
+  if (prior && Date.now() - new Date(prior.at).getTime() < 60 * 60 * 1000) return;
+  await adminSecurity.notify("robot_broker_disconnected", target, { at: stamp, slot, openPositions: Number(open.n) });
+}
+
+async function clearRobotBrokerFailure(account, slot) {
+  const statusColumn = slot === "live" ? "broker_live_last_check_status" : "broker_demo_last_check_status";
+  const atColumn = slot === "live" ? "broker_live_last_check_at" : "broker_demo_last_check_at";
+  if (!String(account?.[statusColumn] || "").startsWith("error:")) return;
+  const stamp = new Date().toISOString();
+  await sqlRun(`UPDATE auto_trading_accounts SET ${statusColumn} = 'ok', ${atColumn} = ? WHERE user_id = ?`, [stamp, account.user_id]);
+}
+
 async function processScalpForUser(account, credentials, slot, newsRisk = null) {
   if (!Number(account.scalp_enabled) || !Number(account.user_scalp_enabled)) return;
   if (!newsRisk || newsRisk.status !== "ok") {
@@ -2754,8 +2788,13 @@ async function processScalpForUser(account, credentials, slot, newsRisk = null) 
 
   // Scalp may use a fixed lot or a fixed dollar loss target, but it still must
   // verify that the real broker account has usable funds before opening.
-  const accountInfo = credentials ? await getBrokerAccountInformation(credentials).catch(() => null) : null;
-  if (!accountInfo) return recordAutoTradeStatus(userId, slot, "broker_unreachable");
+  let accountInfoError = null;
+  const accountInfo = credentials ? await getBrokerAccountInformation(credentials).catch((error) => { accountInfoError = publicBrokerError(error.message); return null; }) : null;
+  if (!accountInfo) {
+    await recordRobotBrokerFailure(account, slot, accountInfoError || "broker_unreachable");
+    return recordAutoTradeStatus(userId, slot, "broker_unreachable");
+  }
+  await clearRobotBrokerFailure(account, slot);
   if (accountInfo.tradeAllowed === false) return recordAutoTradeStatus(userId, slot, "broker_trading_not_allowed");
   if (!(sizingBalanceForAccount(account, accountInfo) > 0)) return recordAutoTradeStatus(userId, slot, "broker_funds_unavailable");
 
@@ -3257,8 +3296,8 @@ async function handleApi(req, res, url) {
   // inside /api/trade/confirm. A toggle, not a redeploy, so it takes effect instantly.
   if (url.pathname === "/api/admin/trading-pause") {
     if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
-    const admin = await requireAdmin(req);
-    if (!admin.ok) return sendJson(res, admin.status, admin);
+    const admin = await requireRobotAdmin(req, res, "robot_pause");
+    if (!admin) return;
     const body = await readBody(req);
     // `paused` and `dailyOrderCap` are independent settings sent from two different
     // controls in the admin UI -- only touch whichever one was actually present in
@@ -3285,13 +3324,17 @@ async function handleApi(req, res, url) {
     const dailyCapPerUser = await getTradeDailyOrderCap();
     await writeAdminAudit({ run: sqlRun, all: sqlAll }, req, admin, "trading_pause_update", null,
       { before: { paused: previousPaused, dailyOrderCap: previousCap }, after: { paused, dailyOrderCap: dailyCapPerUser } });
+    if (hasPausedUpdate && paused !== previousPaused) {
+      await adminSecurity.notify(paused ? "robot_trading_paused" : "robot_trading_resumed", admin.user?.email || "ADMIN_TOKEN (secours)", { at: new Date().toISOString() });
+    }
     sendJson(res, 200, { ok: true, paused, dailyCapPerUser });
     return;
   }
 
   if (url.pathname === "/api/admin/trading-status") {
-    const admin = await requireAdmin(req);
-    if (!admin.ok) return sendJson(res, admin.status, admin);
+    if (req.method !== "GET") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+    const admin = await requireRobotAdmin(req, res, "robot_pause");
+    if (!admin) return;
     const paused = (await getAppSetting("trading_paused", "false")) === "true";
     const todayStart = new Date(); todayStart.setUTCHours(0, 0, 0, 0);
     const sentToday = await sqlGet(
@@ -3319,8 +3362,9 @@ async function handleApi(req, res, url) {
   // admin approves/rejects/revokes by userId, they never see or handle a user's
   // broker credentials.
   if (url.pathname === "/api/admin/auto-trade/requests") {
-    const admin = await requireAdmin(req);
-    if (!admin.ok) return sendJson(res, admin.status, admin);
+    if (req.method !== "GET") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+    const admin = await requireRobotAdmin(req, res, "robot_approuver");
+    if (!admin) return;
     await ensureRelationalTables();
     const rows = await sqlAll(
       `SELECT a.*, u.email as user_email, u.name as user_name FROM auto_trading_accounts a
@@ -3333,6 +3377,7 @@ async function handleApi(req, res, url) {
       ]);
       return {
       userId: row.user_id,
+      availablePairs: [...symbols],
       userEmail: row.user_email,
       userName: row.user_name,
       approvalStatus: row.approval_status,
@@ -3373,6 +3418,7 @@ async function handleApi(req, res, url) {
       demo: {
         brokerConnected: Boolean(row.broker_demo_token && row.broker_demo_account_id && row.broker_demo_connected_at),
         brokerLastCheckStatus: row.broker_demo_last_check_status,
+        lastBrokerError: publicLastBrokerError(row.broker_demo_last_check_status, row.broker_demo_last_check_at),
         enabled: Boolean(Number(row.demo_trading_enabled ?? 1)),
         executionLease: demoExecutionLease,
         lastTick: autoTradeTickStatus.get(`${row.user_id}:demo`) || null,
@@ -3380,6 +3426,7 @@ async function handleApi(req, res, url) {
       live: {
         brokerConnected: Boolean(row.broker_live_token && row.broker_live_account_id && row.broker_live_connected_at),
         brokerLastCheckStatus: row.broker_live_last_check_status,
+        lastBrokerError: publicLastBrokerError(row.broker_live_last_check_status, row.broker_live_last_check_at),
         enabled: Boolean(Number(row.live_trading_enabled)),
         authorized: Boolean(Number(row.live_trading_authorized)),
         authorizedAt: row.live_trading_authorized_at || null,
@@ -3402,15 +3449,17 @@ async function handleApi(req, res, url) {
   // each time. `authorized: false` revokes; the row (and demo) are untouched.
   if (url.pathname === "/api/admin/auto-trade/authorize-live") {
     if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
-    const admin = await requireAdmin(req);
-    if (!admin.ok) return sendJson(res, admin.status, admin);
+    const admin = await requireRobotAdmin(req, res, "robot_live");
+    if (!admin) return;
     const body = await readBody(req);
     const userId = String(body?.userId || "");
-    const authorized = Boolean(body?.authorized);
-    if (!userId) return sendJson(res, 400, { ok: false, error: "invalid_request" });
+    if (!userId || userId.length > 128 || typeof body?.authorized !== "boolean") return sendJson(res, 400, { ok: false, error: "invalid_request" });
+    const authorized = body.authorized;
+    if (authorized && body?.confirm !== "LIVE") return sendJson(res, 400, { ok: false, error: "live_confirmation_required" });
     await ensureRelationalTables();
     const user = await sqlGet(`SELECT id FROM users WHERE id = ?`, [userId]);
     if (!user) return sendJson(res, 404, { ok: false, error: "user_not_found" });
+    const before = await sqlGet("SELECT live_trading_authorized, live_trading_authorized_at, live_trading_authorized_by FROM auto_trading_accounts WHERE user_id = ?", [userId]);
     const now = new Date().toISOString();
     // UPSERT, not a bare UPDATE -- an admin may want to authorize an account
     // before it has ever connected a broker (no auto_trading_accounts row yet).
@@ -3424,24 +3473,32 @@ async function handleApi(req, res, url) {
          updated_at = excluded.updated_at`,
       [userId, authorized ? 1 : 0, authorized ? now : null, authorized ? (admin.user?.email || "token") : null, now, now],
     );
+    const after = await sqlGet("SELECT live_trading_authorized, live_trading_authorized_at, live_trading_authorized_by FROM auto_trading_accounts WHERE user_id = ?", [userId]);
+    await writeAdminAudit({ run: sqlRun, all: sqlAll }, req, admin, "auto_trade_live_authorization", userId, {
+      before: before ? { authorized: Boolean(Number(before.live_trading_authorized)), at: before.live_trading_authorized_at || null, by: before.live_trading_authorized_by || null } : null,
+      after: { authorized: Boolean(Number(after?.live_trading_authorized)), at: after?.live_trading_authorized_at || null, by: after?.live_trading_authorized_by || null },
+    });
+    await adminSecurity.notify(authorized ? "robot_live_authorized" : "robot_live_authorization_revoked", userId, { actor: admin.user?.email || "ADMIN_TOKEN (secours)" });
     sendJson(res, 200, { ok: true, authorized });
     return;
   }
 
   if (url.pathname === "/api/admin/auto-trade/approve") {
     if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
-    const admin = await requireAdmin(req);
-    if (!admin.ok) return sendJson(res, admin.status, admin);
+    const admin = await requireRobotAdmin(req, res, "robot_approuver");
+    if (!admin) return;
     const body = await readBody(req);
     const userId = String(body?.userId || "");
     if (!userId) return sendJson(res, 400, { ok: false, error: "invalid_request" });
     await ensureRelationalTables();
     const user = await sqlGet(`SELECT id FROM users WHERE id = ?`, [userId]);
     if (!user) return sendJson(res, 404, { ok: false, error: "user_not_found" });
+    const before = await sqlGet("SELECT approval_status, approved_until, approved_pairs, risk_percent, daily_loss_limit_percent, max_concurrent_positions, min_confidence_floor FROM auto_trading_accounts WHERE user_id = ?", [userId]);
     // Every value clamped server-side -- an admin panel bug or a bad paste must
     // never be able to grant an unbounded/unlimited-duration bot.
+    if (body?.days !== undefined && (typeof body.days !== "number" || !Number.isFinite(body.days))) return sendJson(res, 400, { ok: false, error: "invalid_days" });
     const days = Math.max(1, Math.min(90, Number(body?.days) || 7));
-    const pairs = Array.isArray(body?.pairs) ? body.pairs.filter((p) => symbols.includes(p)) : [];
+    const pairs = Array.isArray(body?.pairs) ? [...new Set(body.pairs.filter((p) => symbols.includes(p)))].slice(0, symbols.length) : [];
     if (!pairs.length) return sendJson(res, 400, { ok: false, error: "no_valid_pairs" });
     const requestedAnalysisStyle = body?.analysisStyle === undefined
       ? DEFAULT_AUTO_ANALYSIS_STYLE
@@ -3473,6 +3530,8 @@ async function handleApi(req, res, url) {
     const uniqueTradingDays = [...new Set(tradingDaysInput)];
     if (Array.isArray(body?.tradingDays) && !uniqueTradingDays.length) return sendJson(res, 400, { ok: false, error: "no_trading_days" });
     const tradingDays = uniqueTradingDays.length && uniqueTradingDays.length < 7 ? uniqueTradingDays.join(",") : null;
+    const lossAmountKeys = ["dailyLossLimitAmount", "weeklyLossLimitAmount", "monthlyLossLimitAmount"];
+    if (lossAmountKeys.some((key) => body[key] !== undefined && (typeof body[key] !== "number" || !Number.isFinite(body[key]) || body[key] < 0 || body[key] > 1_000_000_000))) return sendJson(res, 400, { ok: false, error: "invalid_loss_limit_amount" });
     const dailyLossLimitAmountRaw = Number(body?.dailyLossLimitAmount) || 0;
     const dailyLossLimitAmount = dailyLossLimitAmountRaw > 0 ? dailyLossLimitAmountRaw : null;
     // Same "0/absent = no restriction" convention as the daily fields above --
@@ -3490,7 +3549,9 @@ async function handleApi(req, res, url) {
     // the flat riskPercent above is, so a tier can never grant more risk than a
     // single flat approval could -- just lets it start lower and step up with
     // real balance instead of being fixed for the whole approval.
-    const riskTiersEnabled = Boolean(body?.riskTiersEnabled);
+    if (body?.riskTiers !== undefined && (!Array.isArray(body.riskTiers) || body.riskTiers.length > 20)) return sendJson(res, 400, { ok: false, error: "invalid_risk_tiers" });
+    if (body?.riskTiersEnabled !== undefined && typeof body.riskTiersEnabled !== "boolean") return sendJson(res, 400, { ok: false, error: "invalid_risk_tiers_enabled" });
+    const riskTiersEnabled = body?.riskTiersEnabled === true;
     const riskTiersInput = Array.isArray(body?.riskTiers) ? body.riskTiers : [];
     const riskTiers = riskTiersInput
       .map((t) => ({ minBalance: Number(t?.minBalance), riskPercent: Number(t?.riskPercent) }))
@@ -3523,45 +3584,64 @@ async function handleApi(req, res, url) {
       ],
     );
     await sqlRun("UPDATE auto_trading_accounts SET analysis_style = ?, updated_at = ? WHERE user_id = ?", [analysisStyle, now, userId]);
+    const after = await sqlGet("SELECT approval_status, approved_until, approved_pairs, risk_percent, daily_loss_limit_percent, max_concurrent_positions, min_confidence_floor, max_trades_per_day, min_risk_reward, trading_hours_start, trading_hours_end, trading_days, daily_loss_limit_amount, weekly_loss_limit_percent, weekly_loss_limit_amount, monthly_loss_limit_percent, monthly_loss_limit_amount, risk_tiers_enabled, risk_tiers, analysis_style FROM auto_trading_accounts WHERE user_id = ?", [userId]);
+    await writeAdminAudit({ run: sqlRun, all: sqlAll }, req, admin, "auto_trade_approved", userId, {
+      before: before || null,
+      after: after ? { ...after, approvedPairs: String(after.approved_pairs || "").split(",").filter(Boolean), riskTiers: after.risk_tiers ? JSON.parse(after.risk_tiers) : [] } : null,
+    });
     sendJson(res, 200, { ok: true, approvedUntil, analysisStyle });
     return;
   }
 
   if (url.pathname === "/api/admin/auto-trade/reject") {
     if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
-    const admin = await requireAdmin(req);
-    if (!admin.ok) return sendJson(res, admin.status, admin);
+    const admin = await requireRobotAdmin(req, res, "robot_approuver");
+    if (!admin) return;
     const body = await readBody(req);
     const userId = String(body?.userId || "");
-    if (!userId) return sendJson(res, 400, { ok: false, error: "invalid_request" });
+    if (!userId || userId.length > 128) return sendJson(res, 400, { ok: false, error: "invalid_request" });
     await ensureRelationalTables();
+    const user = await sqlGet("SELECT id FROM users WHERE id = ?", [userId]);
+    if (!user) return sendJson(res, 404, { ok: false, error: "user_not_found" });
+    const before = await sqlGet("SELECT approval_status, approved_until, approved_pairs, reject_reason FROM auto_trading_accounts WHERE user_id = ?", [userId]);
     const now = new Date().toISOString();
+    const reason = typeof body?.reason === "string"
+      ? body.reason.trim().replace(/(token|secret|password|api[_-]?key)\s*[:=]\s*\S+/ig, "$1=[redacted]").slice(0, 300)
+      : "";
     await sqlRun(
       `INSERT INTO auto_trading_accounts (user_id, approval_status, decided_at, decided_by, reject_reason, created_at, updated_at)
        VALUES (?, 'rejected', ?, ?, ?, ?, ?)
        ON CONFLICT(user_id) DO UPDATE SET approval_status = 'rejected', decided_at = excluded.decided_at, decided_by = excluded.decided_by, reject_reason = excluded.reject_reason, updated_at = excluded.updated_at`,
-      [userId, now, admin.user?.email || "token", String(body?.reason || "").slice(0, 300) || null, now, now],
+      [userId, now, admin.user?.email || "token", reason || null, now, now],
     );
+    await writeAdminAudit({ run: sqlRun, all: sqlAll }, req, admin, "auto_trade_rejected", userId, {
+      before: before || null,
+      after: { approvalStatus: "rejected", approvedUntil: null, reason: reason || null, decidedAt: now },
+    });
     sendJson(res, 200, { ok: true });
     return;
   }
 
   if (url.pathname === "/api/admin/auto-trade/revoke") {
     if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
-    const admin = await requireAdmin(req);
-    if (!admin.ok) return sendJson(res, admin.status, admin);
+    const admin = await requireRobotAdmin(req, res, "robot_approuver");
+    if (!admin) return;
     const body = await readBody(req);
     const userId = String(body?.userId || "");
-    if (!userId) return sendJson(res, 400, { ok: false, error: "invalid_request" });
+    if (!userId || userId.length > 128) return sendJson(res, 400, { ok: false, error: "invalid_request" });
     await ensureRelationalTables();
+    const before = await sqlGet("SELECT approval_status, approved_until, approved_pairs, scalp_enabled, live_trading_authorized FROM auto_trading_accounts WHERE user_id = ?", [userId]);
+    if (!before) return sendJson(res, 404, { ok: false, error: "auto_trade_not_found" });
     const now = new Date().toISOString();
     // approved_until set to now (not just a status flip) so the scheduler's own
     // `approved_until > now` filter excludes this account immediately, without
     // depending on it also checking approval_status separately.
     await sqlRun(
-      `UPDATE auto_trading_accounts SET approval_status = 'revoked', approved_until = ?, decided_at = ?, decided_by = ?, updated_at = ? WHERE user_id = ?`,
+      `UPDATE auto_trading_accounts SET approval_status = 'revoked', approved_until = ?, scalp_enabled = 0, decided_at = ?, decided_by = ?, updated_at = ? WHERE user_id = ?`,
       [now, now, admin.user?.email || "token", now, userId],
     );
+    const after = await sqlGet("SELECT approval_status, approved_until, approved_pairs, scalp_enabled, live_trading_authorized FROM auto_trading_accounts WHERE user_id = ?", [userId]);
+    await writeAdminAudit({ run: sqlRun, all: sqlAll }, req, admin, "auto_trade_revoked", userId, { before, after });
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -3574,14 +3654,16 @@ async function handleApi(req, res, url) {
   // mean-reversion edge (scripts/backtest-scalp-fx-meanrev.mjs).
   if (url.pathname === "/api/admin/auto-trade/scalp-settings") {
     if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
-    const admin = await requireAdmin(req);
-    if (!admin.ok) return sendJson(res, admin.status, admin);
+    const admin = await requireRobotAdmin(req, res, "robot_approuver");
+    if (!admin) return;
     const body = await readBody(req);
     const userId = String(body?.userId || "");
-    if (!userId) return sendJson(res, 400, { ok: false, error: "invalid_request" });
+    if (!userId || userId.length > 128) return sendJson(res, 400, { ok: false, error: "invalid_request" });
     await ensureRelationalTables();
     const user = await sqlGet(`SELECT id FROM users WHERE id = ?`, [userId]);
     if (!user) return sendJson(res, 404, { ok: false, error: "user_not_found" });
+    const before = await sqlGet("SELECT scalp_enabled, scalp_profit_target_amount, scalp_loss_limit_amount, scalp_max_hold_seconds, scalp_pairs, scalp_lot_mode, scalp_fixed_lot FROM auto_trading_accounts WHERE user_id = ?", [userId]);
+    if (body?.scalpEnabled !== undefined && typeof body.scalpEnabled !== "boolean") return sendJson(res, 400, { ok: false, error: "invalid_scalp_enabled" });
     const scalpEnabled = Boolean(body?.scalpEnabled);
     // 0.30 floor matches the smallest target actually requested ("meme 0.3$
     // minimum") -- below that the cost-viability guard (isScalpTargetCostViable,
@@ -3615,6 +3697,8 @@ async function handleApi(req, res, url) {
          updated_at = excluded.updated_at`,
       [userId, scalpEnabled ? 1 : 0, scalpProfitTargetAmount, scalpLossLimitAmount, scalpMaxHoldSeconds, scalpPairs, scalpLotMode, scalpFixedLot, now, now],
     );
+    const after = await sqlGet("SELECT scalp_enabled, scalp_profit_target_amount, scalp_loss_limit_amount, scalp_max_hold_seconds, scalp_pairs, scalp_lot_mode, scalp_fixed_lot FROM auto_trading_accounts WHERE user_id = ?", [userId]);
+    await writeAdminAudit({ run: sqlRun, all: sqlAll }, req, admin, "auto_trade_scalp_settings", userId, { before: before || null, after: after || null });
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -10811,6 +10895,24 @@ async function requireAdmin(req) {
   };
 }
 
+async function requireRobotAdmin(req, res, permission) {
+  const admin = await adminSecurity.requirePermission(req, permission);
+  if (!admin.ok) {
+    sendJson(res, admin.status, { ok: false, error: admin.error || "admin_auth_required" });
+    return null;
+  }
+  if (permission === "robot_live" && (admin.via === "token" || admin.user?.twoFactorEnabled !== true)) {
+    sendJson(res, 403, { ok: false, error: "two_factor_required" });
+    return null;
+  }
+  const rate = await consumeRobotAdminAttempt({ req, admin, incrementRateLimitEntry, fingerprint: clientFingerprint });
+  if (!rate.ok) {
+    sendJson(res, 429, { ok: false, error: "admin_robot_rate_limited", retryAfterSeconds: rate.retryAfterSeconds });
+    return null;
+  }
+  return admin;
+}
+
 // Marks an analysis as QA/verification traffic so it's excluded from calibration and
 // public stats (see loadLearningLog()) instead of silently mixing in. Requires
 // TEST_MODE_TOKEN to be configured -- if it's unset, this always returns false, so a
@@ -11647,6 +11749,19 @@ async function confirmAndSendOrder({ orderId, userId, volume, credentials = null
     const order = rowToTradeOrder(await sqlGet(`SELECT * FROM trade_orders WHERE id = ? AND user_id = ?`, [orderId, userId]));
     if (!order) return { status: 404, body: { ok: false, error: "order_not_found" } };
     if (order.status !== "PENDING_CONFIRMATION") return { status: 400, body: { ok: false, error: "order_not_pending" } };
+    const analysisSource = order.analysisId
+      ? (await sqlGet("SELECT source FROM analyses WHERE id = ? AND user_id = ?", [order.analysisId, userId]))?.source || null
+      : null;
+    const isAutomatic = ["auto_signal", "auto_scalp"].includes(analysisSource);
+    const readOpeningBlock = async () => {
+      const isPaused = (await getAppSetting("trading_paused", "false")) === "true";
+      const account = (isAutomatic || brokerSlot === "live")
+        ? await sqlGet("SELECT approval_status, approved_until, user_paused, scalp_enabled, user_scalp_enabled, live_trading_authorized FROM auto_trading_accounts WHERE user_id = ?", [userId])
+        : null;
+      return robotOpeningBlockReason({ paused: isPaused, source: analysisSource, brokerSlot, account, now: Date.now() });
+    };
+    const initialBlock = await readOpeningBlock();
+    if (initialBlock) return { status: initialBlock === "trading_paused" ? 423 : 403, body: { ok: false, error: initialBlock } };
     // Safety-net expiry: the price-distance check below already catches a setup
     // that's stale because the market moved, but a quiet pair could still sit
     // within tolerance 40 minutes later and get confirmed against an analysis
@@ -11723,6 +11838,11 @@ async function confirmAndSendOrder({ orderId, userId, volume, credentials = null
     if (!(stopDistance > brokerStopDistance) || (hasBrokerTp && !(targetDistance > brokerStopDistance))) {
       return { status: 409, body: { ok: false, error: "broker_protection_too_close" } };
     }
+    // Re-read the emergency stop, approval expiry/revocation, and live grant
+    // after broker lookups. A scheduled tick already in progress must not use
+    // stale approval data to open a position.
+    const preClaimBlock = await readOpeningBlock();
+    if (preClaimBlock) return { status: preClaimBlock === "trading_paused" ? 423 : 403, body: { ok: false, error: preClaimBlock } };
     // Safety net, not a business limit: caps how many real orders one account can
     // send to a broker in a single day, so a UI bug or a confused user (or a runaway
     // autonomous cycle) can't fire off far more real trades than anyone intended
@@ -11740,6 +11860,12 @@ async function confirmAndSendOrder({ orderId, userId, volume, credentials = null
     );
     const claimedRows = Number(pgPool ? claim.rowCount : claim.changes);
     if (claimedRows !== 1) return { status: 400, body: { ok: false, error: 'order_not_pending' } };
+    const preSendBlock = await readOpeningBlock();
+    if (preSendBlock) {
+      await sqlRun("UPDATE trade_orders SET status = 'FAILED', error_message = ? WHERE id = ? AND status = 'SENDING'", [preSendBlock, order.id]);
+      await sqlRun("DELETE FROM trade_prepare_claims WHERE order_id = ?", [order.id]);
+      return { status: preSendBlock === "trading_paused" ? 423 : 403, body: { ok: false, error: preSendBlock } };
+    }
     if (!(await consumeTradeDailySlot(userId, dailyOrderCap))) {
       await sqlRun(`UPDATE trade_orders SET status = 'FAILED', error_message = ? WHERE id = ? AND status = 'SENDING'`, ["daily_order_cap_reached", order.id]);
       await sqlRun("DELETE FROM trade_prepare_claims WHERE order_id = ?", [order.id]);
@@ -12526,6 +12652,7 @@ async function checkTrailingStops() {
       if (!credentials) {
         const failure = "broker_credentials_missing";
         const failedAt = new Date().toISOString();
+        await recordRobotBrokerFailure({ user_id: row.user_id }, slot, failure).catch(() => {});
         await sqlRun(
           `UPDATE trade_orders SET trailing_last_error = ?, trailing_last_error_at = ? WHERE id = ?`,
           [failure, failedAt, row.order_id],
@@ -12571,6 +12698,7 @@ async function checkTrailingStops() {
       } catch (error) {
         const failure = String(publicBrokerError(error.message || "broker_price_unavailable")).slice(0, 400);
         const failedAt = new Date().toISOString();
+        await recordRobotBrokerFailure({ user_id: row.user_id }, slot, failure).catch(() => {});
         await sqlRun(
           `UPDATE trade_orders SET trailing_last_error = ?, trailing_last_error_at = ? WHERE id = ?`,
           [failure, failedAt, row.order_id],
@@ -12663,6 +12791,9 @@ async function checkTrailingStops() {
         // the retry is calculated from a worse price, exactly when protection is
         // most needed. The broker stop itself is not changed on failure.
         const failure = String(result.message || result.error || "broker_modify_failed").slice(0, 400);
+        if (/authentification|trop de temps|connexion|broker_http_(401|403|5\d\d)/i.test(failure)) {
+          await recordRobotBrokerFailure({ user_id: row.user_id }, slot, failure).catch(() => {});
+        }
         await sqlRun(
           `UPDATE trade_orders
            SET best_favorable_price = ?, trailing_last_error = ?, trailing_last_error_at = ?,

@@ -231,6 +231,7 @@ test("admin console: login creates a scoped session, enforces role permissions, 
   const password = "CorrectPass123!";
   await postJson("/api/signup", { name: "Admin Test", email, password });
   const db = new DatabaseSync(dbPath);
+  db.exec("PRAGMA busy_timeout = 30000");
   db.prepare("UPDATE users SET admin_role = 'support' WHERE email = ?").run(email);
   db.close();
 
@@ -241,6 +242,9 @@ test("admin console: login creates a scoped session, enforces role permissions, 
   const denied = await fetch(`${BASE}/api/admin/v2/team`);
   assert.equal(denied.status, 401);
   assert.equal((await fetch(`${BASE}/api/admin/v2/overview`)).status, 401);
+  assert.equal((await fetch(`${BASE}/api/admin/trading-status`)).status, 403);
+  assert.equal((await postJson("/api/admin/auto-trade/authorize-live", { userId: "missing", authorized: true, confirm: "LIVE" })).status, 403);
+  if (ADMIN_TOKEN) assert.equal((await postJson("/api/admin/auto-trade/authorize-live", { userId: "missing", authorized: true, confirm: "LIVE" }, { "X-Admin-Token": ADMIN_TOKEN })).status, 403);
 
   const login = await fetch(`${BASE}/api/admin/login`, {
     method: "POST", headers: { "Content-Type": "application/json", Connection: "close" },
@@ -275,6 +279,8 @@ test("admin console: login creates a scoped session, enforces role permissions, 
   assert.equal(forbidden.status, 403);
   const overviewForbidden = await fetch(`${BASE}/api/admin/v2/overview`, { headers: { Cookie: cookie } });
   assert.equal(overviewForbidden.status, 403);
+  assert.equal((await fetch(`${BASE}/api/admin/trading-status`, { headers: { Cookie: cookie } })).status, 403);
+  assert.equal((await fetch(`${BASE}/api/admin/auto-trade/requests`, { headers: { Cookie: cookie } })).status, 403);
   const dbForRole = new DatabaseSync(dbPath);
   dbForRole.prepare("UPDATE users SET admin_role = 'admin' WHERE email = ?").run(email);
   dbForRole.close();
@@ -288,12 +294,52 @@ test("admin console: login creates a scoped session, enforces role permissions, 
   assert.equal(overview.series.signups.length, 14);
   assert.equal(overview.series.revenue.length, 14);
   assert.ok(overview.services.every((service) => ["ok", "warn", "bad"].includes(service.status)));
+  assert.equal((await postJson("/api/admin/auto-trade/authorize-live", { userId: "nobody", authorized: true, confirm: "LIVE" }, { Cookie: cookie, Origin: BASE })).status, 403);
   const pause = await postJson("/api/admin/trading-pause", { paused: true }, { Cookie: cookie, Origin: BASE });
   assert.equal(pause.status, 200);
   assert.equal(pause.data.paused, true);
   const resume = await postJson("/api/admin/trading-pause", { paused: false }, { Cookie: cookie, Origin: BASE });
   assert.equal(resume.status, 200);
   assert.equal(resume.data.paused, false);
+  const dbForBot = new DatabaseSync(dbPath);
+  dbForBot.exec("PRAGMA busy_timeout = 30000");
+  const botUser = dbForBot.prepare("SELECT id FROM users WHERE email = ?").get(email);
+  dbForBot.prepare("UPDATE users SET admin_role = 'super_admin', admin_totp_enabled = 0 WHERE email = ?").run(email);
+  dbForBot.close();
+  assert.equal((await postJson("/api/admin/auto-trade/authorize-live", { userId: botUser.id, authorized: true, confirm: "LIVE" }, { Cookie: cookie, Origin: BASE })).status, 403);
+  const dbForBotReady = new DatabaseSync(dbPath);
+  dbForBotReady.exec("PRAGMA busy_timeout = 30000");
+  dbForBotReady.prepare("UPDATE users SET admin_totp_enabled = 1 WHERE email = ?").run(email);
+  const requestedAt = new Date().toISOString();
+  dbForBotReady.prepare(`INSERT INTO auto_trading_accounts (user_id, approval_status, requested_at, broker_demo_token, broker_demo_account_id, broker_demo_connected_at, broker_demo_last_check_status, broker_demo_last_check_at, created_at, updated_at)
+    VALUES (?, 'pending', ?, 'FAKE_BROKER_TOKEN_MUST_NOT_LEAK', 'BROKER_ACCOUNT_ID_987654321', ?, 'error: broker_http_401', ?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET broker_demo_token=excluded.broker_demo_token, broker_demo_account_id=excluded.broker_demo_account_id, broker_demo_connected_at=excluded.broker_demo_connected_at, broker_demo_last_check_status=excluded.broker_demo_last_check_status, broker_demo_last_check_at=excluded.broker_demo_last_check_at`).run(botUser.id, requestedAt, requestedAt, requestedAt, requestedAt, requestedAt);
+  dbForBotReady.close();
+  const noPairs = await postJson("/api/admin/auto-trade/approve", { userId: botUser.id, pairs: ["INVALID"] }, { Cookie: cookie, Origin: BASE });
+  assert.equal(noPairs.status, 400);
+  const approved = await postJson("/api/admin/auto-trade/approve", { userId: botUser.id, days: 500, pairs: ["XAU/USD"], riskPercent: 50, maxConcurrentPositions: 500 }, { Cookie: cookie, Origin: BASE });
+  assert.equal(approved.status, 200);
+  const botDb = new DatabaseSync(dbPath);
+  botDb.exec("PRAGMA busy_timeout = 30000");
+  const approvedRow = botDb.prepare("SELECT approved_until, risk_percent, max_concurrent_positions FROM auto_trading_accounts WHERE user_id = ?").get(botUser.id);
+  assert.ok(Date.parse(approvedRow.approved_until) - Date.now() <= 90 * 86400_000);
+  assert.equal(approvedRow.risk_percent, 3);
+  assert.equal(approvedRow.max_concurrent_positions, 20);
+  const requestsRes = await fetch(`${BASE}/api/admin/auto-trade/requests`, { headers: { Cookie: cookie } });
+  assert.equal(requestsRes.status, 200);
+  const requestsData = await requestsRes.json();
+  const botRequest = requestsData.requests.find((item) => item.userEmail === email);
+  assert.ok(botRequest.availablePairs.includes("XAU/USD"));
+  assert.match(botRequest.demo.lastBrokerError.message, /authentification/);
+  assert.equal(botRequest.demo.lastBrokerError.at, requestedAt);
+  assert.doesNotMatch(JSON.stringify(botRequest), /FAKE_BROKER_TOKEN_MUST_NOT_LEAK|BROKER_ACCOUNT_ID_987654321/);
+  assert.equal((await postJson("/api/admin/auto-trade/authorize-live", { userId: botUser.id, authorized: true }, { Cookie: cookie, Origin: BASE })).status, 400);
+  assert.equal((await postJson("/api/admin/auto-trade/authorize-live", { userId: botUser.id, authorized: true, confirm: "LIVE" }, { Cookie: cookie, Origin: BASE })).status, 200);
+  assert.equal((await postJson("/api/admin/auto-trade/authorize-live", { userId: botUser.id, authorized: false }, { Cookie: cookie, Origin: BASE })).status, 200);
+  assert.equal(botDb.prepare("SELECT COUNT(*) AS n FROM admin_notifications WHERE kind IN ('robot_trading_paused','robot_trading_resumed','robot_live_authorized','robot_live_authorization_revoked')").get().n >= 4, true);
+  assert.ok(botDb.prepare("SELECT COUNT(*) AS n FROM admin_audit_log WHERE action IN ('trading_pause_update','auto_trade_approved','auto_trade_live_authorization')").get().n >= 5);
+  botDb.prepare("DELETE FROM auto_trading_accounts WHERE user_id = ?").run(botUser.id);
+  botDb.close();
   const auditRes = await fetch(`${BASE}/api/admin/audit`, { headers: { Cookie: cookie } });
   assert.equal(auditRes.status, 200);
   const audit = await auditRes.json();
@@ -917,6 +963,14 @@ test("premium user can confirm and send an order with the mock broker", { skip: 
   assert.equal(prepareRes.data.ok, true);
   assert.equal(prepareRes.data.order.status, "PENDING_CONFIRMATION");
 
+  const stop = await postJson("/api/admin/trading-pause", { paused: true }, { "X-Admin-Token": ADMIN_TOKEN });
+  assert.equal(stop.status, 200);
+  const blockedConfirm = await postJson("/api/trade/confirm", { orderId: prepareRes.data.order.id, volume: 0.01, brokerSlot: "demo" }, { Cookie: cookie });
+  assert.equal(blockedConfirm.status, 423);
+  assert.equal(blockedConfirm.data.error, "trading_paused");
+  const resume = await postJson("/api/admin/trading-pause", { paused: false }, { "X-Admin-Token": ADMIN_TOKEN });
+  assert.equal(resume.status, 200);
+
   const confirmRes = await postJson(
     "/api/trade/confirm",
     { orderId: prepareRes.data.order.id, volume: 0.01, brokerSlot: "demo" },
@@ -926,6 +980,11 @@ test("premium user can confirm and send an order with the mock broker", { skip: 
   assert.equal(confirmRes.data.ok, true);
   assert.equal(confirmRes.data.order.status, "SENT");
   assert.match(confirmRes.data.order.brokerOrderId || "", /^mock_/);
+
+  assert.equal((await postJson("/api/admin/trading-pause", { paused: true }, { "X-Admin-Token": ADMIN_TOKEN })).status, 200);
+  const protection = await postJson("/api/auto-trade/toggle-secure-half", { enabled: true }, { Cookie: cookie });
+  assert.equal(protection.status, 200, "risk management of an open position remains available during the emergency pause");
+  assert.equal((await postJson("/api/admin/trading-pause", { paused: false }, { "X-Admin-Token": ADMIN_TOKEN })).status, 200);
 
   const ordersRes = await fetch(`${BASE}/api/trade/orders`, { headers: { Cookie: cookie } });
   const ordersData = await ordersRes.json();

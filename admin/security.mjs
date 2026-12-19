@@ -413,5 +413,5 @@ export function createAdminSecurity(deps) {
     return false;
   }
 
-  return { ensureSchema, currentAdminSession, requirePermission, route, setAdminCookie, clearAdminCookie, sealSecret, openSecret };
+  return { ensureSchema, currentAdminSession, requirePermission, route, setAdminCookie, clearAdminCookie, sealSecret, openSecret, notify };
 }
