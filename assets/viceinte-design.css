@@ -428,3 +428,12 @@ body { overflow-x: clip; }
 .smc-card:hover img { transform: scale(1.03); }
 .smc-badges li { background: rgba(255, 255, 255, .04); border-color: var(--vx-line-strong); }
 @media (prefers-reduced-motion: reduce) { .smc-card:hover, .smc-card:hover img { transform: none; } }
+
+/* ---------- Correctifs petits écrans ---------- */
+/* Les mots longs ne doivent jamais dépasser du cadre, même si une police ne se charge pas. */
+h1, h2, h3, p, li, a, summary { overflow-wrap: break-word; }
+/* Liens du pied de page : ils passent à la ligne au lieu de dépasser (écrans de 360 px). */
+.home-footer > div:last-child { display: flex; flex-wrap: wrap; gap: 8px 18px; min-width: 0; }
+/* En-tête de la page Indicateur SMC : texte centré, donc intitulé centré et sans trait isolé. */
+.smc-hero .analysis-kicker { justify-content: center; flex-wrap: wrap; text-align: center; }
+.smc-hero .analysis-kicker::before { display: none; }
