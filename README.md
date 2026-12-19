@@ -132,6 +132,8 @@ La console admin est disponible sur `/command-center/`. Elle rassemble les membr
 2. Dans un terminal interactif, exécutez `node scripts/create-admin.mjs --email admin@exemple.com`. Le script demande le nom et le mot de passe masqué; le mot de passe n'est ni passé dans la commande ni écrit dans le dépôt. Si le compte existe déjà, le script le promeut en super administrateur.
 3. Connectez-vous via `/admin/login`, puis activez la 2FA TOTP dans la console. Un super administrateur doit avoir la 2FA activée pour gérer l'équipe et autoriser le trading réel.
 
+Si le compte existe mais que son mot de passe est refusé, exécutez `node scripts/create-admin.mjs --email admin@exemple.com --reset-password`. Le nouveau mot de passe est saisi de façon masquée, réactive le compte et ne désactive pas une 2FA déjà configurée. Vérifiez que `DATABASE_URL` pointe vers la même base persistante que Render; sans cette variable, le script agit uniquement sur la base SQLite locale.
+
 ### Rôles et sécurité
 
 - `super_admin` : toutes les permissions; 2FA obligatoire pour l'équipe et le trading réel.

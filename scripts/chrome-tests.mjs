@@ -141,6 +141,8 @@ test("connexion admin : 2FA différée, mot de passe affichable et récupératio
 test("paiement SMC : le CTA principal démarre le checkout iKeePay", async () => {
   const [html, js] = await Promise.all([read("indicateur-smc.html"), read("assets/payments.js")]);
   assert.match(html, /<button[^>]*data-checkout-product="smc_license"[^>]*data-checkout-label="Payer maintenant"/);
+  assert.match(html, /data-ikeepay-modal-root/);
+  assert.doesNotMatch(html, /data-checkout-whatsapp|Tu la reçois aussi sur WhatsApp/);
   assert.match(html, /payments\.js\?v=20261219-2/);
   assert.match(js, /data\.mode === "inline"[\s\S]*openInlineCheckout/);
   assert.match(js, /pendingCheckoutProduct/);

@@ -634,6 +634,12 @@ test("public surface: security headers are present on the home page", async () =
   const legacyIcon = await fetch(`${BASE}/favicon.ico`, { redirect: "manual" });
   assert.equal(legacyIcon.status, 302);
   assert.equal(legacyIcon.headers.get("location"), "/favicon.svg?v=20261219-2");
+  const smc = await fetch(`${BASE}/indicateur-smc`);
+  assert.equal(smc.status, 200);
+  const smcHtml = await smc.text();
+  assert.match(smcHtml, /data-ikeepay-modal-root/);
+  assert.match(smcHtml, /data-checkout-product="smc_license"/);
+  assert.doesNotMatch(smcHtml, /data-checkout-whatsapp|Tu la reçois aussi sur WhatsApp/);
 });
 test("public surface: internal files and traversal are not served", async () => {
   for (const path of ["/secret.dev", "/server.mjs", "/scripts/api-tests.mjs", "/..%5c..%5csecret.dev"]) {

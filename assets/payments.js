@@ -160,10 +160,8 @@
   async function startCheckout(button) {
     if (button.disabled) return;
     const product = button.dataset.checkoutProduct;
-    const whatsappField = document.querySelector("[data-checkout-whatsapp]");
     const body = { product };
     if (selectedPromoCode && product === "premium_monthly") body.promoCode = selectedPromoCode;
-    if (whatsappField && whatsappField.value.trim()) body.whatsapp = whatsappField.value.trim();
     button.disabled = true;
     say("Préparation de ta commande…");
     const { status, data } = await requestJson("/api/payments/checkout", {
