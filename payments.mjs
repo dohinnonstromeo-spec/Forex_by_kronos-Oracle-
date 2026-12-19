@@ -73,6 +73,27 @@ export const PAYMENT_SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_payment_orders_user ON payment_orders(user_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_payment_orders_status ON payment_orders(status, created_at)`,
+  `CREATE TABLE IF NOT EXISTS catalog_products (
+    id text PRIMARY KEY, label text NOT NULL, description text NOT NULL DEFAULT '',
+    kind text NOT NULL, days integer NOT NULL DEFAULT 0, amount real NOT NULL,
+    currency text NOT NULL, active integer NOT NULL DEFAULT 1, sort integer NOT NULL DEFAULT 0,
+    created_at text NOT NULL, updated_at text NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS promos (
+    id text PRIMARY KEY, code text UNIQUE, mode text NOT NULL, type text NOT NULL,
+    value real NOT NULL, products text NOT NULL DEFAULT '[]', starts_at text, ends_at text,
+    max_uses integer NOT NULL DEFAULT 0, used integer NOT NULL DEFAULT 0,
+    banner text NOT NULL DEFAULT '', active integer NOT NULL DEFAULT 1,
+    created_at text NOT NULL, updated_at text NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS promo_redemptions (
+    id text PRIMARY KEY, promo_id text NOT NULL, user_id text NOT NULL,
+    order_id text NOT NULL UNIQUE, created_at text NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_promos_active ON promos(active, mode, starts_at, ends_at)`,
+  `CREATE TABLE IF NOT EXISTS admin_notifications (
+    id text PRIMARY KEY, at text NOT NULL, kind text NOT NULL, target text, detail text
+  )`,
   `CREATE TABLE IF NOT EXISTS mt5_licenses (
     id text PRIMARY KEY,
     order_id text,
@@ -113,6 +134,47 @@ function parseMeta(text) {
   } catch {
     return {};
   }
+}
+
+function parseJsonArray(text) {
+  try { const value = JSON.parse(text || "[]"); return Array.isArray(value) ? value : []; } catch { return []; }
+}
+
+function boolColumn(value) { return Boolean(Number(value)); }
+
+function catalogProduct(row) {
+  return {
+    id: row.id, label: row.label, description: row.description || "", kind: row.kind,
+    days: Number(row.days) || 0, amount: Number(row.amount), currency: row.currency,
+    active: boolColumn(row.active), sort: Number(row.sort) || 0,
+  };
+}
+
+function catalogPromo(row) {
+  return {
+    id: row.id, code: row.code || "", mode: row.mode, type: row.type, value: Number(row.value),
+    products: parseJsonArray(row.products), startsAt: row.starts_at || null, endsAt: row.ends_at || null,
+    maxUses: Number(row.max_uses) || 0, used: Number(row.used) || 0,
+    banner: row.banner || "", active: boolColumn(row.active),
+  };
+}
+
+function promoIsAvailable(promo, productId, timestamp = Date.now()) {
+  if (!promo.active || (promo.mode !== "auto" && promo.mode !== "code")) return false;
+  if (promo.startsAt && new Date(promo.startsAt).getTime() > timestamp) return false;
+  if (promo.endsAt && new Date(promo.endsAt).getTime() <= timestamp) return false;
+  if (promo.maxUses > 0 && promo.used >= promo.maxUses) return false;
+  return !promo.products.length || promo.products.includes(productId);
+}
+
+function promoDiscount(amount, currency, promo) {
+  const discountRaw = promo.type === "percent" ? amount * promo.value / 100 : promo.value;
+  const precision = currency === "JPY" || currency === "XOF" ? 0 : 2;
+  const scale = 10 ** precision;
+  const discount = Math.round(discountRaw * scale) / scale;
+  const finalAmount = Math.round((amount - discount) * scale) / scale;
+  if (!Number.isFinite(finalAmount) || discount <= 0 || finalAmount < 1) return null;
+  return { discount, finalAmount };
 }
 
 function publicOrder(row) {
@@ -178,7 +240,86 @@ async function readRawBody(req, maxBytes = WEBHOOK_MAX_BYTES) {
 export function createPaymentRoutes(deps) {
   const { sqlRun, sqlGet, sqlAll, sendJson } = deps;
   const getProvider = () => resolvePaymentProvider(deps.env);
-  const getProducts = () => resolveProducts(deps.env);
+  const PRODUCT_CACHE_MS = 5000;
+  let productCache = null;
+  let productCacheUntil = 0;
+  let seedPromise = null;
+  const promoFallbackLimits = new Map();
+
+  async function ensureCatalogSeed() {
+    if (seedPromise) return seedPromise;
+    seedPromise = (async () => {
+      const count = await sqlGet("SELECT COUNT(*) AS n FROM catalog_products");
+      if (Number(count?.n || 0) > 0) return;
+      const stamp = nowIso();
+      const legacy = resolveProducts(deps.env);
+      for (const [index, item] of Object.values(legacy).entries()) {
+        const kind = item.id === "premium_monthly" ? "premium_days" : item.id === "smc_license" ? "mt5_license" : "manual";
+        await sqlRun(`INSERT INTO catalog_products (id,label,description,kind,days,amount,currency,active,sort,created_at,updated_at)
+          VALUES (?,?,?,?,?,?,?,1,?,?,?) ON CONFLICT (id) DO NOTHING`,
+        [item.id, item.label, "", kind, Number(item.days) || 0, item.amount, item.currency, index, stamp, stamp]);
+      }
+    })();
+    try { await seedPromise; } catch (error) { seedPromise = null; throw error; }
+  }
+
+  async function getCatalogProducts({ refresh = false, includeInactive = false } = {}) {
+    await ensureCatalogSeed();
+    const now = Date.now();
+    if (!refresh && productCache && now < productCacheUntil) {
+      return includeInactive ? productCache : productCache.filter((item) => item.active);
+    }
+    const rows = await sqlAll("SELECT * FROM catalog_products ORDER BY sort,id");
+    productCache = rows.map(catalogProduct);
+    productCacheUntil = now + PRODUCT_CACHE_MS;
+    return includeInactive ? productCache : productCache.filter((item) => item.active);
+  }
+
+  async function getCatalogPromos() {
+    const rows = await sqlAll("SELECT * FROM promos ORDER BY created_at,id");
+    return rows.map(catalogPromo);
+  }
+
+  async function withTransaction(work) {
+    if (typeof deps.withTransaction === "function") return deps.withTransaction(work);
+    await sqlRun("BEGIN IMMEDIATE");
+    try { const result = await work({ run: sqlRun, get: sqlGet, all: sqlAll }); await sqlRun("COMMIT"); return result; }
+    catch (error) { try { await sqlRun("ROLLBACK"); } catch {} throw error; }
+  }
+
+  async function applyPromotion(product, promo) {
+    if (!promo || !promoIsAvailable(promo, product.id)) return null;
+    const discount = promoDiscount(product.amount, product.currency, promo);
+    return discount ? { promo, ...discount } : null;
+  }
+
+  async function activeAutomaticPromotion(product) {
+    const promos = (await getCatalogPromos()).filter((promo) => promo.mode === "auto" && promoIsAvailable(promo, product.id));
+    return promos.map((promo) => applyPromotion(product, promo)).filter(Boolean)
+      .sort((a, b) => b.discount - a.discount)[0] || null;
+  }
+
+  async function rateLimitPromoCheck(req) {
+    if (typeof deps.consumePromoAttempt === "function") return deps.consumePromoAttempt(req);
+    const ip = String(req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim().slice(0, 64);
+    const now = Date.now();
+    let entry = promoFallbackLimits.get(ip);
+    if (!entry || now - entry.startedAt >= 10 * 60_000) entry = { startedAt: now, count: 0 };
+    entry.count += 1; promoFallbackLimits.set(ip, entry);
+    if (promoFallbackLimits.size > 5000) for (const [key, value] of promoFallbackLimits) if (now - value.startedAt >= 10 * 60_000) promoFallbackLimits.delete(key);
+    return { ok: entry.count <= 8, retryAfterSeconds: Math.max(1, Math.ceil((entry.startedAt + 10 * 60_000 - now) / 1000)) };
+  }
+
+  async function recordPromoRedemption(order) {
+    const promoId = parseMeta(order.meta).promoId;
+    if (!promoId) return;
+    const stamp = nowIso();
+    await withTransaction(async (tx) => {
+      const result = await tx.run(`INSERT INTO promo_redemptions (id,promo_id,user_id,order_id,created_at)
+        VALUES (?,?,?,?,?) ON CONFLICT (order_id) DO NOTHING`, [newId("prm"), promoId, order.user_id, order.id, stamp]);
+      if (changed(result)) await tx.run("UPDATE promos SET used = used + 1, updated_at = ? WHERE id = ?", [stamp, promoId]);
+    });
+  }
 
   async function fulfilOrder(order) {
     // « Réservation » atomique : une commande n'est livrée qu'une seule fois même si
@@ -188,15 +329,18 @@ export function createPaymentRoutes(deps) {
       [nowIso(), nowIso(), order.id],
     );
     if (!changed(claim)) return { fulfilled: false, reason: "already_fulfilled" };
-    const product = getProducts()[order.product];
+    const meta = parseMeta(order.meta);
+    const product = (await getCatalogProducts({ includeInactive: true })).find((item) => item.id === order.product);
+    const deliveryKind = meta.deliveryKind || product?.kind;
+    const deliveryDays = Number(meta.deliveryDays ?? product?.days) || 0;
     try {
-      if (product?.kind === "premium") {
-        await deps.activatePremium(order.user_id, product.days, "payment");
-      } else if (product?.kind === "smc_license") {
+      if (deliveryKind === "premium_days" || deliveryKind === "premium") {
+        if (deliveryDays < 1) throw new Error("invalid_premium_delivery_days");
+        await deps.activatePremium(order.user_id, deliveryDays, "payment");
+      } else if (deliveryKind === "mt5_license" || deliveryKind === "smc_license") {
         const existing = await sqlGet("SELECT id FROM mt5_licenses WHERE order_id = ?", [order.id]);
         if (!existing) {
           const user = await sqlGet("SELECT name FROM users WHERE id = ?", [order.user_id]);
-          const meta = parseMeta(order.meta);
           const stamp = nowIso();
           await sqlRun(
             `INSERT INTO mt5_licenses (id, order_id, user_id, customer_name, whatsapp, status, created_at, updated_at)
@@ -204,6 +348,12 @@ export function createPaymentRoutes(deps) {
             [newId("lic"), order.id, order.user_id, user?.name || "Client", String(meta.whatsapp || ""), stamp, stamp],
           );
         }
+      } else if (deliveryKind === "manual") {
+        const user = await sqlGet("SELECT email FROM users WHERE id = ?", [order.user_id]);
+        await sqlRun("INSERT INTO admin_notifications (id,at,kind,target,detail) VALUES (?,?,?,?,?)",
+          [newId("adn"), nowIso(), "manual_payment_delivery", user?.email || order.user_id, JSON.stringify({ orderId: order.id, productId: order.product })]);
+      } else {
+        throw new Error("unknown_product_delivery_kind");
       }
       return { fulfilled: true, product: order.product };
     } catch (error) {
@@ -223,6 +373,7 @@ export function createPaymentRoutes(deps) {
     const order = await sqlGet("SELECT * FROM payment_orders WHERE id = ?", [orderId]);
     if (!order) return { ok: false, status: 404, error: "order_not_found" };
     if (order.status !== "paid") return { ok: false, status: 409, error: "order_not_payable", orderStatus: order.status };
+    await recordPromoRedemption(order);
     const delivery = await fulfilOrder(order);
     return { ok: true, alreadyPaid: !changed(update), ...delivery, order: publicOrder(await sqlGet("SELECT * FROM payment_orders WHERE id = ?", [orderId])) };
   }
@@ -233,23 +384,43 @@ export function createPaymentRoutes(deps) {
       sendJson(res, admin.status, admin);
       return false;
     }
-    return true;
+    return admin;
   }
 
   async function handleCheckout(req, res) {
     const session = await deps.currentSession(req);
     if (!session?.user) return sendJson(res, 401, { ok: false, error: "login_required", message: "Connecte-toi pour continuer." });
     const body = await deps.readBody(req);
-    const product = getProducts()[String(body?.product || "")];
+    const products = await getCatalogProducts();
+    const product = products.find((item) => item.id === String(body?.product || ""));
     if (!product) return sendJson(res, 400, { ok: false, error: "unknown_product" });
+
+    let appliedPromo = null;
+    const promoCode = String(body?.promoCode || "").trim().toUpperCase().slice(0, 32);
+    if (promoCode) {
+      const promo = (await getCatalogPromos()).find((item) => item.mode === "code" && item.code === promoCode);
+      appliedPromo = promo ? await applyPromotion(product, promo) : null;
+      if (!appliedPromo) return sendJson(res, 400, { ok: false, error: "invalid_promo_code", message: "Ce code est invalide ou indisponible pour ce service." });
+    } else {
+      appliedPromo = await activeAutomaticPromotion(product);
+    }
+    const baseAmount = Number(product.amount);
+    const finalAmount = appliedPromo?.finalAmount ?? baseAmount;
+    const discount = appliedPromo?.discount ?? 0;
 
     const provider = getProvider();
     if (!provider.isConfigured()) {
       return sendJson(res, 503, { ok: false, error: "payment_unavailable", message: "Le paiement en ligne n'est pas encore disponible." });
     }
 
-    const meta = {};
-    if (product.kind === "smc_license") {
+    const meta = {
+      baseAmount, discount, finalAmount, currency: product.currency,
+      promoCode: appliedPromo?.promo.mode === "code" ? appliedPromo.promo.code : null,
+      promoId: appliedPromo?.promo.id || null,
+      deliveryKind: product.kind,
+      deliveryDays: product.days,
+    };
+    if (product.kind === "mt5_license" || product.kind === "smc_license") {
       const whatsapp = typeof body.whatsapp === "string" ? body.whatsapp.trim() : "";
       if (whatsapp) {
         if (!/^[+0-9 ()-]{8,25}$/.test(whatsapp)) {
@@ -271,10 +442,13 @@ export function createPaymentRoutes(deps) {
     // Même membre, même produit, commande encore fraîche : on la réutilise au lieu
     // d'en empiler une nouvelle à chaque clic.
     const reuseSince = new Date(Date.now() - PENDING_REUSE_MS).toISOString();
-    const existing = await sqlGet(
+    const pendingOrder = await sqlGet(
       "SELECT * FROM payment_orders WHERE user_id = ? AND product = ? AND status = 'pending' AND provider = ? AND created_at >= ? ORDER BY created_at DESC LIMIT 1",
       [session.user.id, product.id, provider.name, reuseSince],
     );
+    const existingMeta = parseMeta(pendingOrder?.meta);
+    const existing = pendingOrder && existingMeta.promoId === meta.promoId && existingMeta.promoCode === meta.promoCode
+      && Math.abs(Number(pendingOrder.amount) - finalAmount) < 0.001 ? pendingOrder : null;
     if (existing && provider.mode === "redirect" && existing.checkout_url) {
       return sendJson(res, 200, { ok: true, orderId: existing.id, mode: "redirect", url: existing.checkout_url, reused: true });
     }
@@ -283,7 +457,7 @@ export function createPaymentRoutes(deps) {
       id: newId("ord"),
       user_id: session.user.id,
       product: product.id,
-      amount: product.amount,
+      amount: finalAmount,
       currency: product.currency,
       provider: provider.name,
     };
@@ -335,7 +509,11 @@ export function createPaymentRoutes(deps) {
     if (!order) return sendJson(res, 404, { ok: false, error: "order_not_found" });
     if (!verified.paid) return sendJson(res, 200, { ok: true, ignored: true });
 
-    if (verified.amount !== null && Math.abs(verified.amount - Number(order.amount)) > 0.01) {
+    const amountMismatch = (verified.amountProvided && verified.amount === null)
+      || (verified.amount !== null && Math.abs(verified.amount - Number(order.amount)) > 0.01);
+    const currencyMismatch = Boolean(verified.currency && verified.currency !== String(order.currency || "").toUpperCase());
+    const productMismatch = Boolean(verified.product && verified.product !== order.product);
+    if (amountMismatch || currencyMismatch || productMismatch) {
       // Montant différent de la commande : on ne livre rien automatiquement.
       await sqlRun("UPDATE payment_orders SET status = 'review', updated_at = ? WHERE id = ? AND status = 'pending'", [nowIso(), order.id]);
       deps.log?.("payments-webhook", `montant inattendu pour la commande ${order.id}`);
@@ -465,16 +643,121 @@ export function createPaymentRoutes(deps) {
   }
 
   // Renvoie true si la route a été traitée ici, false sinon.
+  async function handlePublicCatalog(res) {
+    const products = await getCatalogProducts();
+    let banner = "";
+    const result = [];
+    for (const product of products) {
+      const automatic = await activeAutomaticPromotion(product);
+      if (automatic?.promo.banner && !banner) banner = automatic.promo.banner;
+      result.push({ ...product, baseAmount: product.amount, discountedAmount: automatic?.finalAmount ?? null, banner: automatic?.promo.banner || "" });
+    }
+    return sendJson(res, 200, { products: result, banner });
+  }
+
+  async function handlePromoCheck(req, res) {
+    const rate = await rateLimitPromoCheck(req);
+    if (!rate?.ok) return sendJson(res, 429, { ok: false, error: "promo_rate_limited", retryAfterSeconds: rate.retryAfterSeconds });
+    const body = await deps.readBody(req);
+    const code = String(body?.code || "").trim().toUpperCase();
+    const productId = String(body?.product || "").trim();
+    if (!/^[A-Z0-9_-]{2,32}$/.test(code) || !/^[a-z0-9][a-z0-9_-]{0,79}$/.test(productId)) return sendJson(res, 400, { ok: false, error: "invalid_request" });
+    const product = (await getCatalogProducts()).find((item) => item.id === productId);
+    const promo = (await getCatalogPromos()).find((item) => item.mode === "code" && item.code === code);
+    const applied = product && promo ? await applyPromotion(product, promo) : null;
+    if (!applied) return sendJson(res, 200, { ok: true, valid: false, message: "Code invalide ou indisponible." });
+    return sendJson(res, 200, { ok: true, valid: true, productId, baseAmount: product.amount, discount: applied.discount, amount: applied.finalAmount, currency: product.currency, banner: promo.banner || "" });
+  }
+
+  async function handleAdminCatalog(req, res, method, path) {
+    const admin = await adminGuard(req, res);
+    if (!admin) return;
+    if (path === "/api/admin/v2/catalog" && method === "GET") {
+      const [products, promos] = await Promise.all([getCatalogProducts({ includeInactive: true }), getCatalogPromos()]);
+      return sendJson(res, 200, { products, promos });
+    }
+    if (method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+    const body = await deps.readBody(req); const stamp = nowIso();
+    if (path === "/api/admin/v2/catalog/product") {
+      const label = typeof body?.label === "string" ? body.label.trim().slice(0, 120) : "";
+      const description = typeof body?.description === "string" ? body.description.trim().slice(0, 500) : "";
+      const kind = String(body?.kind || ""); const amount = Number(body?.amount); const currency = String(body?.currency || "").trim().toUpperCase();
+      if (label.length < 2 || !["premium_days","mt5_license","manual"].includes(kind) || !Number.isFinite(amount) || amount < 1 || amount > 1e9 || !/^[A-Z]{3}$/.test(currency) || typeof body?.active !== "boolean") return sendJson(res, 400, { ok: false, error: "invalid_product" });
+      const days = kind === "premium_days" ? Number(body?.days) : 0;
+      if (kind === "premium_days" && (!Number.isInteger(days) || days < 1 || days > 3650)) return sendJson(res, 400, { ok: false, error: "invalid_product_days" });
+      const suppliedId = body?.id != null && body.id !== "";
+      const slug = label.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 70);
+      const id = suppliedId ? String(body.id) : slug;
+      if (!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(id)) return sendJson(res, 400, { ok: false, error: "invalid_product_id" });
+      const beforeRow = await sqlGet("SELECT * FROM catalog_products WHERE id = ?", [id]);
+      if (suppliedId && !beforeRow) return sendJson(res, 404, { ok: false, error: "product_not_found" });
+      if (!suppliedId && beforeRow) return sendJson(res, 409, { ok: false, error: "product_id_exists" });
+      const before = beforeRow ? catalogProduct(beforeRow) : null;
+      const sort = Number(beforeRow?.sort ?? (await sqlGet("SELECT COALESCE(MAX(sort),-1)+1 AS n FROM catalog_products"))?.n) || 0;
+      await sqlRun(`INSERT INTO catalog_products (id,label,description,kind,days,amount,currency,active,sort,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (id) DO UPDATE SET label=excluded.label,description=excluded.description,kind=excluded.kind,days=excluded.days,amount=excluded.amount,currency=excluded.currency,active=excluded.active,updated_at=excluded.updated_at`,
+      [id,label,description,kind,days,amount,currency,body.active?1:0,sort,beforeRow?.created_at||stamp,stamp]);
+      productCache = null; productCacheUntil = 0;
+      const saved = catalogProduct(await sqlGet("SELECT * FROM catalog_products WHERE id = ?", [id]));
+      await deps.logAdminAction?.(req, admin, "catalog_product_saved", id, { before, after: saved });
+      return sendJson(res, 200, { ok: true, product: saved });
+    }
+    if (path === "/api/admin/v2/catalog/promo") {
+      const suppliedId = body?.id != null && body.id !== ""; const id = suppliedId ? String(body.id) : newId("prm");
+      const mode = String(body?.mode||""); const type = String(body?.type||"");
+      const codeText = typeof body?.code === "string" ? body.code.trim().toUpperCase() : ""; const code = mode === "auto" ? null : codeText;
+      const value = Number(body?.value); const maxUses = Number(body?.maxUses); const products = body?.products; const active = body?.active;
+      const banner = typeof body?.banner === "string" ? body.banner.trim().slice(0,200) : "";
+      if (!/^prm_[a-f0-9]{16}$/.test(id) || !["code","auto"].includes(mode) || (mode === "code" && !/^[A-Z0-9_-]{2,32}$/.test(codeText)) || (mode === "auto" && codeText) || !["percent","fixed"].includes(type) || !Number.isFinite(value) || value <= 0 || (type === "percent" && value >= 100) || value > 1e9 || !Array.isArray(products) || products.length > 100 || products.some((x)=>typeof x!=="string") || new Set(products).size!==products.length || !Number.isInteger(maxUses) || maxUses<0 || maxUses>1e7 || typeof active!=="boolean") return sendJson(res,400,{ok:false,error:"invalid_promo"});
+      const date = (v) => v == null || v === "" ? null : typeof v === "string" && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : undefined;
+      const startsAt=date(body?.startsAt), endsAt=date(body?.endsAt);
+      if (startsAt===undefined || endsAt===undefined || (startsAt&&endsAt&&endsAt<=startsAt)) return sendJson(res,400,{ok:false,error:"invalid_promo_period"});
+      const allProducts=await getCatalogProducts({includeInactive:true});
+      if (products.some((x)=>!allProducts.some((p)=>p.id===x))) return sendJson(res,400,{ok:false,error:"invalid_promo_products"});
+      if (type === "fixed") { const targets=products.length?allProducts.filter((p)=>products.includes(p.id)):allProducts; if (!targets.length || new Set(targets.map((p)=>p.currency)).size!==1 || targets.some((p)=>value>=p.amount)) return sendJson(res,400,{ok:false,error:"invalid_fixed_discount"}); }
+      const beforeRow=await sqlGet("SELECT * FROM promos WHERE id = ?",[id]);
+      if (suppliedId&&!beforeRow) return sendJson(res,404,{ok:false,error:"promo_not_found"});
+      if (code&&await sqlGet("SELECT id FROM promos WHERE code = ? AND id <> ?",[code,id])) return sendJson(res,409,{ok:false,error:"promo_code_exists"});
+      const used=Number(beforeRow?.used)||0;
+      await sqlRun(`INSERT INTO promos (id,code,mode,type,value,products,starts_at,ends_at,max_uses,used,banner,active,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (id) DO UPDATE SET code=excluded.code,mode=excluded.mode,type=excluded.type,value=excluded.value,products=excluded.products,starts_at=excluded.starts_at,ends_at=excluded.ends_at,max_uses=excluded.max_uses,banner=excluded.banner,active=excluded.active,updated_at=excluded.updated_at`,
+      [id,code,mode,type,value,JSON.stringify(products),startsAt,endsAt,maxUses,used,banner,active?1:0,beforeRow?.created_at||stamp,stamp]);
+      const saved=catalogPromo(await sqlGet("SELECT * FROM promos WHERE id = ?",[id]));
+      await deps.logAdminAction?.(req,admin,"catalog_promo_saved",id,{before:beforeRow?catalogPromo(beforeRow):null,after:saved});
+      return sendJson(res,200,{ok:true,promo:saved});
+    }
+    return sendJson(res,404,{ok:false,error:"not_found"});
+  }
+
   return async function handlePaymentRoute(req, res, url) {
     const path = url.pathname;
     const isPayments = path.startsWith("/api/payments/");
+    const isPublicCatalog = path === "/api/catalog";
+    const isPromoCheck = path === "/api/promo/check";
+    const isAdminCatalog = path === "/api/admin/v2/catalog" || path.startsWith("/api/admin/v2/catalog/");
     const isAdminOrders = path === "/api/admin/orders" || path.startsWith("/api/admin/orders/");
     const isAdminLicences = path === "/api/admin/mt5-licenses" || path.startsWith("/api/admin/mt5-licenses/");
-    if (!isPayments && !isAdminOrders && !isAdminLicences) return false;
+    if (!isPayments && !isPublicCatalog && !isPromoCheck && !isAdminCatalog && !isAdminOrders && !isAdminLicences) return false;
 
     await deps.ensureTables();
+    await ensureCatalogSeed();
     const method = req.method;
     const notAllowed = () => sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+
+    if (isPublicCatalog) {
+      if (method !== "GET") return notAllowed(), true;
+      await handlePublicCatalog(res);
+      return true;
+    }
+    if (isPromoCheck) {
+      if (method !== "POST") return notAllowed(), true;
+      await handlePromoCheck(req, res);
+      return true;
+    }
+    if (isAdminCatalog) {
+      await handleAdminCatalog(req, res, method, path);
+      return true;
+    }
 
     if (path === "/api/payments/config") {
       if (method !== "GET") return notAllowed(), true;
@@ -484,7 +767,7 @@ export function createPaymentRoutes(deps) {
         provider: provider.name,
         mode: provider.mode,
         configured: provider.isConfigured(),
-        products: Object.values(getProducts()).map(({ id, label, amount, currency }) => ({ id, label, amount, currency })),
+        products: (await getCatalogProducts()).map(({ id, label, amount, currency, active }) => ({ id, label, amount, currency, active })),
       });
       return true;
     }

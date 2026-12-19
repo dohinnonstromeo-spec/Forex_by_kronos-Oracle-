@@ -86,6 +86,21 @@ function setup(envOverrides = {}, { loggedIn = true, admin = true } = {}) {
     sqlRun: async (sql, params = []) => db.prepare(sql).run(...params),
     sqlGet: async (sql, params = []) => db.prepare(sql).get(...params) || null,
     sqlAll: async (sql, params = []) => db.prepare(sql).all(...params),
+    withTransaction: async (work) => {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const result = await work({
+          run: async (sql, params = []) => db.prepare(sql).run(...params),
+          get: async (sql, params = []) => db.prepare(sql).get(...params) || null,
+          all: async (sql, params = []) => db.prepare(sql).all(...params),
+        });
+        db.exec("COMMIT");
+        return result;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
     ensureTables: async () => {},
     sendJson: (res, status, data) => { res.status = status; res.body = data; },
     readBody: async () => state.body,
@@ -243,4 +258,44 @@ test("config publique : aucun secret exposé", async () => {
 test("routes sans rapport : ignorées par le routeur", async () => {
   const { handled } = await setup().call("GET", "/api/me");
   assert.equal(handled, false);
+});
+
+test("catalogue : public, admin protÃ©gÃ© et validations", async () => {
+  const ctx = setup();
+  const catalog = await ctx.call("GET", "/api/catalog");
+  assert.equal(catalog.res.status, 200);
+  assert.ok(catalog.res.body.products.some((item) => item.id === "premium_monthly" && item.active));
+  ctx.state.admin = false;
+  assert.equal((await ctx.call("GET", "/api/admin/v2/catalog")).res.status, 403);
+  assert.equal((await ctx.call("POST", "/api/admin/v2/catalog/product", { body: { label: "Test", kind: "premium_days", days: 2, amount: 50, currency: "EUR", active: true } })).res.status, 403);
+  ctx.state.admin = true;
+  assert.equal((await ctx.call("POST", "/api/admin/v2/catalog/product", { body: { label: "X", kind: "premium_days", days: 2, amount: 50, currency: "EUR", active: true } })).res.status, 400);
+  const saved = await ctx.call("POST", "/api/admin/v2/catalog/product", { body: { label: "Test Premium", kind: "premium_days", days: 2, amount: 50, currency: "EUR", active: true } });
+  assert.equal(saved.res.status, 200);
+  assert.equal(saved.res.body.product.id, "test-premium");
+  assert.equal((await ctx.call("POST", "/api/admin/v2/catalog/promo", { body: { mode: "code", code: "BAD", type: "percent", value: 100, products: [], maxUses: 0, active: true } })).res.status, 400);
+});
+
+test("promo : prix snapshot et consommation idempotente", async () => {
+  const ctx = setup();
+  const stamp = new Date().toISOString();
+  ctx.db.prepare("INSERT INTO promos (id,code,mode,type,value,products,starts_at,ends_at,max_uses,used,banner,active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .run("prm_0123456789abcdef", "SAVE20", "code", "percent", 20, JSON.stringify(["premium_monthly"]), null, null, 1, 0, "Promo test", 1, stamp, stamp);
+  const valid = await ctx.call("POST", "/api/promo/check", { body: { code: "SAVE20", product: "premium_monthly" } });
+  assert.equal(valid.res.status, 200);
+  assert.equal(valid.res.body.valid, true);
+  assert.equal(valid.res.body.amount, 7.99);
+  assert.equal((await ctx.call("POST", "/api/promo/check", { body: { code: "UNKNOWN", product: "premium_monthly" } })).res.body.valid, false);
+  assert.equal((await ctx.call("POST", "/api/promo/check", { body: { code: "SAVE20", product: "not-a-product" } })).res.body.valid, false);
+  const checkout = await ctx.call("POST", "/api/payments/checkout", { body: { product: "premium_monthly", promoCode: "SAVE20" } });
+  assert.equal(checkout.res.status, 200);
+  const orderId = checkout.res.body.orderId;
+  const savedOrder = ctx.db.prepare("SELECT amount,meta FROM payment_orders WHERE id=?").get(orderId);
+  assert.equal(savedOrder.amount, 7.99);
+  assert.equal(JSON.parse(savedOrder.meta).baseAmount, 9.99);
+  ctx.db.prepare("UPDATE catalog_products SET amount=19.99 WHERE id='premium_monthly'").run();
+  await ctx.call("POST", "/api/admin/orders/mark-paid", { body: { orderId } });
+  await ctx.call("POST", "/api/admin/orders/mark-paid", { body: { orderId } });
+  assert.equal(ctx.db.prepare("SELECT used FROM promos WHERE code='SAVE20'").get().used, 1);
+  assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM promo_redemptions WHERE order_id=?").get(orderId).n, 1);
 });

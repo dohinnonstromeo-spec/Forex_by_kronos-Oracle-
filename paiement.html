@@ -12,7 +12,7 @@
   <meta name="description" content="Choisissez le mode de paiement pour activer votre abonnement Oracle Forex." data-cms="payment.seo.description">
   <link rel="canonical" href="https://forex-by-kronos-oracle.onrender.com/paiement">
   <meta property="og:title" content="S'abonner · Oracle Forex" data-cms="payment.seo.og_title">
-  <meta property="og:description" content="Signaux Kronos illimités, analyse IA et suivi de performance dès 9,99 €/mois." data-cms="payment.seo.description">
+  <meta property="og:description" content="Signaux Kronos illimités, analyse IA et suivi de performance." data-cms="payment.seo.description">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://forex-by-kronos-oracle.onrender.com/paiement">
   <meta property="og:image" content="https://forex-by-kronos-oracle.onrender.com/assets/og-image.png">
@@ -20,7 +20,7 @@
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="S'abonner · Oracle Forex" data-cms="payment.seo.og_title">
-  <meta name="twitter:description" content="Signaux Kronos illimités, analyse IA et suivi de performance dès 9,99 €/mois." data-cms="payment.seo.description">
+  <meta name="twitter:description" content="Signaux Kronos illimités, analyse IA et suivi de performance." data-cms="payment.seo.description">
   <meta name="twitter:image" content="https://forex-by-kronos-oracle.onrender.com/assets/og-image.png">
   <link rel="stylesheet" href="/assets/styles-nTlncI0E.css">
   <link rel="stylesheet" href="/assets/oracle-extras.css">
@@ -58,8 +58,7 @@
         <div class="pricing-card-premium-inner">
           <span class="pricing-ribbon">Le plus complet</span>
           <span class="home-premium-badge" data-cms="pricing.premium.badge">Premium</span>
-          <strong data-cms="pricing.premium.price" data-cms-html>9,99&nbsp;€ <small>/ mois</small></strong>
-          <p class="pricing-value-framing">Soit environ 0,33&nbsp;€ par jour</p>
+          <strong><span data-catalog-price="premium_monthly">Tarif en chargement</span> <small>/ mois</small></strong>
           <p class="pricing-tagline" data-cms="pricing.premium.features">Signaux, analyse charts IA, chatbot trading, performances et intelligence marché.</p>
           <ul class="pricing-checklist">
             <li><span data-icon="check"></span>Analyses IA illimitées</li>
@@ -74,7 +73,14 @@
     </section>
 
     <section class="payment-checkout" aria-label="Paiement" data-payment-form data-checkout-block>
-      <p class="analysis-subtitle">Total : <strong data-checkout-price="premium_monthly">9,99 €</strong> pour 30 jours d'accès Premium.</p>
+      <p class="analysis-subtitle">Total : <del data-checkout-original="premium_monthly" hidden></del> <strong data-checkout-price="premium_monthly">Tarif en chargement</strong> pour 30 jours d'accès Premium.</p>
+      <div class="payment-promo-row">
+        <label for="payment-promo-code">Code promotionnel</label>
+        <input id="payment-promo-code" type="text" maxlength="32" autocomplete="off" data-promo-code>
+        <button type="button" class="payment-method-button" data-promo-apply>Appliquer</button>
+      </div>
+      <p data-promo-result role="status" aria-live="polite" hidden></p>
+      <p data-promo-banner role="status" hidden></p>
       <button type="button" class="analysis-submit" data-checkout-product="premium_monthly" data-checkout-label="Activer mon Premium" disabled>Bientôt disponible</button>
       <div class="checkout-message" data-checkout-message role="status" aria-live="polite" hidden></div>
     </section>

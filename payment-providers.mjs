@@ -145,12 +145,17 @@ function createHttpProvider(env) {
       const status = firstString(body.status, body.data?.status, body.event).toLowerCase();
       const rawAmount = body.amount ?? body.data?.amount;
       const amount = rawAmount === undefined || rawAmount === null || rawAmount === "" ? null : Number(rawAmount);
+      const currency = firstString(body.currency, body.data?.currency).toUpperCase() || null;
+      const product = firstString(body.product, body.metadata?.product, body.data?.product, body.data?.metadata?.product) || null;
       return {
         ok: Boolean(orderId),
         error: orderId ? undefined : "missing_reference",
         orderId,
         paid: paidStatuses.includes(status),
         amount: Number.isFinite(amount) ? amount : null,
+        amountProvided: rawAmount !== undefined && rawAmount !== null && rawAmount !== "",
+        currency,
+        product,
         providerRef: firstString(body.id, body.transaction_id, body.data?.id, body.data?.transaction_id),
       };
     },

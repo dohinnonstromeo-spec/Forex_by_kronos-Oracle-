@@ -9,6 +9,28 @@
   const messageBox = document.querySelector("[data-checkout-message]");
   const legacy = document.querySelectorAll("[data-legacy-payment]");
   const checkoutBlocks = document.querySelectorAll("[data-checkout-block]");
+  const promoInput = document.querySelector("[data-promo-code]");
+  const promoButton = document.querySelector("[data-promo-apply]");
+  const promoResult = document.querySelector("[data-promo-result]");
+  const promoBanner = document.querySelector("[data-promo-banner]");
+  let catalog = new Map();
+  let selectedPromoCode = "";
+
+  function formatMoney(amount, currency) {
+    try { return new Intl.NumberFormat("fr-FR", { style: "currency", currency, maximumFractionDigits: currency === "XOF" || currency === "JPY" ? 0 : 2 }).format(Number(amount)); }
+    catch { return `${new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 2 }).format(Number(amount) || 0)} ${currency || ""}`; }
+  }
+
+  function updatePrices(productId, { amount, baseAmount, currency }) {
+    document.querySelectorAll(`[data-checkout-price="${CSS.escape(productId)}"], [data-catalog-price="${CSS.escape(productId)}"]`).forEach((node) => {
+      node.textContent = formatMoney(amount, currency);
+    });
+    document.querySelectorAll(`[data-checkout-original="${CSS.escape(productId)}"]`).forEach((node) => {
+      const hasDiscount = Number.isFinite(Number(baseAmount)) && Number(baseAmount) > Number(amount);
+      node.textContent = hasDiscount ? formatMoney(baseAmount, currency) : "";
+      node.hidden = !hasDiscount;
+    });
+  }
 
   function say(text, isError = false, html = null) {
     if (!messageBox) return;
@@ -55,6 +77,7 @@
     const product = button.dataset.checkoutProduct;
     const whatsappField = document.querySelector("[data-checkout-whatsapp]");
     const body = { product };
+    if (selectedPromoCode && product === "premium_monthly") body.promoCode = selectedPromoCode;
     if (whatsappField && whatsappField.value.trim()) body.whatsapp = whatsappField.value.trim();
     button.disabled = true;
     say("Préparation de ta commande…");
@@ -87,9 +110,23 @@
   }
 
   async function init() {
-    const { data } = await requestJson("/api/payments/config");
-    if (!data.ok || !data.configured) {
-      // Aucun paiement disponible : on garde l'ancien affichage « bientôt disponible ».
+    const [configResult, catalogResult] = await Promise.all([
+      requestJson("/api/payments/config"),
+      requestJson("/api/catalog"),
+    ]);
+    const config = configResult.data;
+    const catalogData = catalogResult.data;
+    if (!catalogResult.status || !Array.isArray(catalogData.products)) {
+      document.querySelectorAll("[data-checkout-price], [data-catalog-price]").forEach((node) => { node.textContent = "Tarif indisponible"; });
+      if (messageBox) say("Les tarifs ne sont pas disponibles pour le moment. Réessaie plus tard.", true);
+      buttons.forEach((button) => { button.disabled = true; button.textContent = "Tarif indisponible"; });
+      return;
+    }
+    catalog = new Map(catalogData.products.map((item) => [item.id, item]));
+    catalog.forEach((item, id) => updatePrices(id, { amount: item.discountedAmount ?? item.amount, baseAmount: item.baseAmount ?? item.amount, currency: item.currency }));
+    if (promoBanner && catalogData.banner) { promoBanner.textContent = catalogData.banner; promoBanner.hidden = false; }
+    if (!config.ok || !config.configured) {
+      // Tarifs dynamiques restent visibles même si aucun fournisseur ne permet encore de payer.
       buttons.forEach((button) => {
         button.disabled = true;
         button.textContent = "Bientôt disponible";
@@ -100,20 +137,46 @@
     // blocs selon le plan du membre, les deux scripts ne doivent pas se contredire.
     legacy.forEach((node) => { node.classList.add("is-replaced"); });
     checkoutBlocks.forEach((node) => { node.classList.add("is-active"); });
-    const label = data.mode === "manual" ? "Commander" : "Payer maintenant";
+    const label = config.mode === "manual" ? "Commander" : "Payer maintenant";
     buttons.forEach((button) => {
       button.textContent = button.dataset.checkoutLabel || label;
       button.disabled = false;
       button.addEventListener("click", () => startCheckout(button));
     });
-    const prices = new Map((data.products || []).map((item) => [item.id, item]));
-    document.querySelectorAll("[data-checkout-price]").forEach((node) => {
-      const item = prices.get(node.dataset.checkoutPrice);
-      if (!item) return;
-      const amount = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 2 }).format(item.amount);
-      node.textContent = `${amount} ${item.currency === "EUR" ? "€" : item.currency === "XOF" ? "FCFA" : item.currency}`;
-    });
     followReturn();
+  }
+
+  if (promoButton && promoInput) {
+    promoButton.addEventListener("click", async () => {
+      const code = promoInput.value.trim().toUpperCase();
+      const productId = "premium_monthly";
+      promoButton.disabled = true;
+      if (promoResult) { promoResult.hidden = false; promoResult.textContent = "Vérification du code…"; }
+      const { status, data } = await requestJson("/api/promo/check", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, product: productId }),
+      });
+      promoButton.disabled = false;
+      if (status !== 200 || !data.ok || !data.valid) {
+        selectedPromoCode = "";
+        const item = catalog.get(productId);
+        if (item) updatePrices(productId, { amount: item.discountedAmount ?? item.amount, baseAmount: item.baseAmount ?? item.amount, currency: item.currency });
+        if (promoResult) promoResult.textContent = data.message || "Impossible de vérifier ce code. Réessaie.";
+        if (promoBanner) promoBanner.hidden = true;
+        return;
+      }
+      selectedPromoCode = code;
+      updatePrices(productId, { amount: data.amount, baseAmount: data.baseAmount, currency: data.currency });
+      if (promoResult) promoResult.textContent = "Code appliqué : remise de " + formatMoney(data.discount, data.currency) + ".";
+      if (promoBanner) { promoBanner.textContent = data.banner || "Code promotionnel appliqué."; promoBanner.hidden = false; }
+    });
+    promoInput.addEventListener("input", () => {
+      if (promoInput.value.trim().toUpperCase() === selectedPromoCode) return;
+      selectedPromoCode = "";
+      const item = catalog.get("premium_monthly");
+      if (item) updatePrices("premium_monthly", { amount: item.discountedAmount ?? item.amount, baseAmount: item.baseAmount ?? item.amount, currency: item.currency });
+      if (promoResult) promoResult.hidden = true;
+    });
   }
 
   // Retour de la page de paiement : /paiement?commande=ID. Le Premium est activé par

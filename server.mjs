@@ -16,7 +16,7 @@ import {
   isExperimentalAutoAnalysisStyle,
   normalizeAutoAnalysisStyle,
 } from "./strategy-engines.mjs";
-import { createPaymentRoutes, PAYMENT_SCHEMA_STATEMENTS } from "./payments.mjs";
+import { createPaymentRoutes, PAYMENT_SCHEMA_STATEMENTS, resolveProducts } from "./payments.mjs";
 import { createAdminSecurity } from "./admin/security.mjs";
 import { adminPermissionForPath } from "./admin/permissions.mjs";
 import { hashPassword as hashPasswordCurrent, verifyPassword as verifyPasswordCurrent, passwordNeedsRehash } from "./admin/passwords.mjs";
@@ -211,6 +211,35 @@ async function sqlAll(sql, params = []) {
     return rows;
   }
   return getSqliteDb().prepare(sql).all(...params);
+}
+
+async function withRelationalTransaction(work) {
+  if (pgPool) {
+    const client = await pgPool.connect();
+    const tx = {
+      run: async (sql, params = []) => client.query(toPgPlaceholders(sql), params),
+      get: async (sql, params = []) => (await client.query(toPgPlaceholders(sql), params)).rows[0] || null,
+      all: async (sql, params = []) => (await client.query(toPgPlaceholders(sql), params)).rows,
+    };
+    try {
+      await client.query("BEGIN");
+      const result = await work(tx);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      try { await client.query("ROLLBACK"); } catch {}
+      throw error;
+    } finally { client.release(); }
+  }
+  const db = getSqliteDb();
+  const tx = {
+    run: async (sql, params = []) => db.prepare(sql).run(...params),
+    get: async (sql, params = []) => db.prepare(sql).get(...params) || null,
+    all: async (sql, params = []) => db.prepare(sql).all(...params),
+  };
+  db.exec("BEGIN IMMEDIATE");
+  try { const result = await work(tx); db.exec("COMMIT"); return result; }
+  catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
 }
 
 let relationalTablesReady = false;
@@ -471,6 +500,16 @@ async function ensureRelationalTablesImpl() {
       const failure = `instruction de schéma échouée (${error.message}) -- ${statement.slice(0, 60).replace(/\s+/g, " ")}...`;
       schemaMigrationFailures.push(failure);
       logOnce("schema", failure);
+    }
+  }
+  const catalogCount = await sqlGet("SELECT COUNT(*) AS n FROM catalog_products");
+  if (Number(catalogCount?.n || 0) === 0) {
+    const createdAt = new Date().toISOString();
+    for (const [sort, product] of Object.values(resolveProducts(env)).entries()) {
+      const kind = product.id === "premium_monthly" ? "premium_days" : product.id === "smc_license" ? "mt5_license" : "manual";
+      await sqlRun(`INSERT INTO catalog_products (id,label,description,kind,days,amount,currency,active,sort,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,1,?,?,?) ON CONFLICT (id) DO NOTHING`,
+      [product.id, product.label, "", kind, Number(product.days) || 0, product.amount, product.currency, sort, createdAt, createdAt]);
     }
   }
   // Tables created before this column existed need it added on top -- ALTER TABLE
@@ -1578,8 +1617,10 @@ function startRateLimitMapSweeper() {
       await ensureRelationalTables();
       const loginCutoff = new Date(Date.now() - LOGIN_WINDOW_MS).toISOString();
       const signupCutoff = new Date(Date.now() - SIGNUP_WINDOW_MS).toISOString();
+      const promoCutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString();
       await sqlRun(`DELETE FROM rate_limit_attempts WHERE kind = 'login' AND first_attempt_at < ?`, [loginCutoff]);
       await sqlRun(`DELETE FROM rate_limit_attempts WHERE kind = 'signup' AND first_attempt_at < ?`, [signupCutoff]);
+      await sqlRun(`DELETE FROM rate_limit_attempts WHERE kind = 'promo-check' AND first_attempt_at < ?`, [promoCutoff]);
       const today = new Date().toISOString().slice(0, 10);
       await sqlRun(`DELETE FROM anonymous_usage WHERE date <> ?`, [today]);
       // recentLogs (logOnce's throttle map) grows slowly but permanently otherwise --
@@ -2856,6 +2897,12 @@ const handlePaymentRoute = createPaymentRoutes({
   sqlGet,
   sqlAll,
   ensureTables: ensureRelationalTables,
+  withTransaction: withRelationalTransaction,
+  consumePromoAttempt: async (req) => {
+    const windowMs = 10 * 60 * 1000;
+    const entry = await incrementRateLimitEntry("promo-check", clientFingerprint(req), windowMs);
+    return { ok: entry.count <= 8, retryAfterSeconds: Math.max(1, Math.ceil((entry.firstAttemptAt + windowMs - Date.now()) / 1000)) };
+  },
   sendJson,
   readBody,
   requireAdmin,
@@ -2863,6 +2910,7 @@ const handlePaymentRoute = createPaymentRoutes({
   activatePremium: activatePremiumFromPayment,
   publicOrigin: (req) => String(env.PUBLIC_ORIGIN || "").trim().replace(/\/+$/, "") || requestOrigin(req),
   log: (scope, message) => logOnce(scope, message),
+  logAdminAction: (req, admin, action, target, detail) => writeAdminAudit({ run: sqlRun, all: sqlAll }, req, admin, action, target, detail),
 });
 
 async function handleApi(req, res, url) {
