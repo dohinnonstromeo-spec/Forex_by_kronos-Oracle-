@@ -2,5 +2,6 @@
 .login-card{width:min(480px,100%);margin:0}
 .login-card form{display:grid;gap:14px;margin-top:22px}
 .login-card label{display:grid;gap:6px;color:var(--mut);font-size:13px}
+#admin-code-wrap[hidden]{display:none!important}
 .login-card input{width:100%}
 .login-card .btn{justify-self:start}
