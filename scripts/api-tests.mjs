@@ -563,6 +563,10 @@ test("public surface: security headers are present on the home page", async () =
   assert.equal(res.headers.get("x-frame-options"), "DENY");
   assert.equal(res.headers.get("referrer-policy"), "strict-origin-when-cross-origin");
   assert.match(res.headers.get("content-security-policy") || "", /default-src/);
+  const html = await res.text();
+  assert.match(html, /href="\/theme\.css"/);
+  assert.match(html, /src="\/assets\/site-images\.js"/);
+  assert.match(html, /data-image-slot="home\.hero"/);
 });
 test("public surface: internal files and traversal are not served", async () => {
   for (const path of ["/secret.dev", "/server.mjs", "/scripts/api-tests.mjs", "/..%5c..%5csecret.dev"]) {
@@ -753,6 +757,8 @@ test("site-content rich text is sanitized before returning public overrides", { 
     { key },
     { "X-Admin-Token": ADMIN_TOKEN },
   );
+  const resetData = await (await fetch(`${BASE}/api/site-content`)).json();
+  assert.equal(Object.hasOwn(resetData.overrides || {}, key), false);
 });
 test("trade surface rejects anonymous access", async () => {
   const ordersRes = await fetch(`${BASE}/api/trade/orders`);

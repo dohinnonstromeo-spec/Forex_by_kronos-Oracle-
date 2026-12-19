@@ -21,6 +21,7 @@ import { createAdminSecurity } from "./admin/security.mjs";
 import { adminPermissionForPath } from "./admin/permissions.mjs";
 import { hashPassword as hashPasswordCurrent, verifyPassword as verifyPasswordCurrent, passwordNeedsRehash } from "./admin/passwords.mjs";
 import { ensureAuditTable, listAdminAudit as readAdminAudit, logAdminAction as writeAdminAudit } from "./admin-audit.mjs";
+import { createSiteManagementRoutes, SITE_MANAGEMENT_SCHEMA_STATEMENTS } from "./admin/site-management.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const env = await loadEnv(join(root, "secret.dev"));
@@ -244,6 +245,8 @@ async function withRelationalTransaction(work) {
 
 let relationalTablesReady = false;
 let relationalTablesPromise = null;
+let siteManagementTablesReady = false;
+let siteManagementTablesPromise = null;
 let schemaMigrationFailures = [];
 async function ensureRelationalTables() {
   if (relationalTablesReady) return;
@@ -254,6 +257,20 @@ async function ensureRelationalTables() {
   } finally {
     relationalTablesPromise = null;
   }
+}
+
+async function ensureSiteManagementTables() {
+  await ensureRelationalTables();
+  if (siteManagementTablesReady) return;
+  if (!siteManagementTablesPromise) {
+    siteManagementTablesPromise = (async () => {
+      const run = pgPool ? (sql) => pgPool.query(sql) : (sql) => getSqliteDb().exec(sql);
+      for (const statement of SITE_MANAGEMENT_SCHEMA_STATEMENTS) await run(statement);
+      siteManagementTablesReady = true;
+    })();
+  }
+  try { await siteManagementTablesPromise; }
+  catch (error) { siteManagementTablesPromise = null; throw error; }
 }
 
 async function ensureRelationalTablesImpl() {
@@ -1467,6 +1484,9 @@ const httpServer = createServer(async (req, res) => {
     if (url.pathname.startsWith("/api/")) {
       await handleApi(req, res, url);
       return;
+    }
+    if (url.pathname === "/theme.css" || url.pathname.startsWith("/media/")) {
+      if (await siteManagementRoutes.handle(req, res, url)) return;
     }
     await serveStatic(res, url.pathname, req);
   } catch (error) {
@@ -2913,6 +2933,14 @@ const handlePaymentRoute = createPaymentRoutes({
   logAdminAction: (req, admin, action, target, detail) => writeAdminAudit({ run: sqlRun, all: sqlAll }, req, admin, action, target, detail),
 });
 
+const siteManagementRoutes = createSiteManagementRoutes({
+  sqlRun, sqlGet, sqlAll,
+  ensureTables: ensureSiteManagementTables,
+  withTransaction: withRelationalTransaction,
+  readBody, sendJson, requireAdmin,
+  logAdminAction: (req, admin, action, target, detail) => writeAdminAudit({ run: sqlRun, all: sqlAll }, req, admin, action, target, detail),
+});
+
 async function handleApi(req, res, url) {
   const mutatingMethods = new Set(["POST", "PUT", "PATCH", "DELETE"]);
   if (mutatingMethods.has(req.method) && cookieValue(req, "oracle_admin_session") && !req.headers.origin) {
@@ -2998,6 +3026,7 @@ async function handleApi(req, res, url) {
     });
   }
 
+  if (await siteManagementRoutes.handle(req, res, url)) return;
   if (await handlePaymentRoute(req, res, url)) return;
 
 
@@ -3092,14 +3121,19 @@ async function handleApi(req, res, url) {
     if (!entry) return sendJson(res, 400, { ok: false, error: "unknown_key" });
     let value = String(body?.value ?? "").slice(0, 5000);
     if (entry.richText) value = sanitizeRichContent(value);
-    await ensureRelationalTables();
+    await ensureSiteManagementTables();
     const now = new Date().toISOString();
-    await sqlRun(
-      `INSERT INTO site_content (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-      [key, value, now, admin.user?.email || "token"],
-    );
+    const before = await sqlGet("SELECT value FROM site_content WHERE key = ?", [key]);
+    await withRelationalTransaction(async (tx) => {
+      await tx.run("INSERT INTO site_content_history (id,key,value,at,by) VALUES (?,?,?,?,?)", [`sch_${randomBytes(8).toString("hex")}`, key, before?.value ?? "", now, admin.user?.email || "token"]);
+      await tx.run(
+        `INSERT INTO site_content (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+        [key, value, now, admin.user?.email || "token"],
+      );
+    });
     siteContentCache = { value: null, expiresAt: 0 };
+    await writeAdminAudit({ run: sqlRun, all: sqlAll }, req, admin, "site_content_set", key, { before: before?.value ?? null, after: value });
     sendJson(res, 200, { ok: true, value });
     return;
   }
@@ -3111,9 +3145,15 @@ async function handleApi(req, res, url) {
     const body = await readBody(req);
     const key = String(body?.key || "");
     if (!SITE_CONTENT_KEYS.has(key)) return sendJson(res, 400, { ok: false, error: "unknown_key" });
-    await ensureRelationalTables();
-    await sqlRun(`DELETE FROM site_content WHERE key = ?`, [key]);
+    await ensureSiteManagementTables();
+    const before = await sqlGet("SELECT value FROM site_content WHERE key = ?", [key]);
+    const now = new Date().toISOString();
+    await withRelationalTransaction(async (tx) => {
+      await tx.run("INSERT INTO site_content_history (id,key,value,at,by) VALUES (?,?,?,?,?)", [`sch_${randomBytes(8).toString("hex")}`, key, before?.value ?? "", now, admin.user?.email || "token"]);
+      await tx.run("DELETE FROM site_content WHERE key = ?", [key]);
+    });
     siteContentCache = { value: null, expiresAt: 0 };
+    await writeAdminAudit({ run: sqlRun, all: sqlAll }, req, admin, "site_content_reset", key, { before: before?.value ?? null, after: null });
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -13470,13 +13510,29 @@ async function serveStatic(res, pathname, req = null) {
   }
   const ext = extname(file);
   const stat = statSync(file);
+  const isPublicHtml = ext === ".html" && !/^\/(?:admin(?:\/|-)|premium-admin)/.test(pathname);
+  let renderedHtml = null;
+  if (isPublicHtml) {
+    renderedHtml = readFileSync(file, "utf8");
+    const imageChoices = await siteManagementRoutes.getChoices();
+    if (imageChoices["share.og"]) {
+      const ogUrl = requestOrigin(req) + imageChoices["share.og"];
+      renderedHtml = renderedHtml.replace(/(<meta\s+property=["']og:image["']\s+content=["'])[^"']*(["'][^>]*>)/gi, "$1" + ogUrl + "$2");
+      renderedHtml = renderedHtml.replace(/(<meta\s+name=["']twitter:image["']\s+content=["'])[^"']*(["'][^>]*>)/gi, "$1" + ogUrl + "$2");
+    }
+    const iconUrl = imageChoices["brand.favicon"] || "/assets/icon-192.png";
+    if (/<link\s+[^>]*rel=["'](?:shortcut\s+)?icon["']/i.test(renderedHtml)) renderedHtml = renderedHtml.replace(/(<link\s+[^>]*rel=["'](?:shortcut\s+)?icon["'][^>]*href=["'])[^"']*(["'][^>]*>)/i, "$1" + iconUrl + "$2");
+    else renderedHtml = renderedHtml.replace(/<\/head>/i, '  <link rel="icon" href="' + iconUrl + '">\n</head>');
+    renderedHtml = renderedHtml.replace(/<\/head>/i, '  <link rel="stylesheet" href="/theme.css">\n</head>');
+    renderedHtml = renderedHtml.replace(/<\/body>/i, '  <script src="/assets/site-images.js" defer></script>\n</body>');
+  }
   // Weak ETag from mtime+size: cheap (no file hashing) and correct for this project's
   // "edit the file directly, no build step" workflow -- any real edit changes mtime.
   // Without this, a static file with only a 5-minute Cache-Control (everything
   // that isn't the one genuinely-hashed bundle, see HASHED_ASSET_RE) forced a full
   // re-download on every single revalidation instead of a cheap 304, for every
   // visitor, forever.
-  const etag = `W/"${stat.mtimeMs.toString(36)}-${stat.size.toString(36)}"`;
+  const etag = renderedHtml === null ? `W/"${stat.mtimeMs.toString(36)}-${stat.size.toString(36)}"` : '"' + createHash("sha256").update(renderedHtml).digest("hex") + '"' ;
   res.setHeader("Content-Type", mime[ext] || "application/octet-stream");
   res.setHeader("Cache-Control", cacheControlFor(pathname, ext));
   res.setHeader("ETag", etag);
@@ -13484,6 +13540,11 @@ async function serveStatic(res, pathname, req = null) {
   if (ifNoneMatch && ifNoneMatch === etag) {
     res.writeHead(304);
     res.end();
+    return;
+  }
+  if (renderedHtml !== null) {
+    res.writeHead(200);
+    res.end(renderedHtml);
     return;
   }
   const compressible = COMPRESSIBLE_EXT.has(ext);
