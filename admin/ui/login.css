@@ -2,6 +2,13 @@
 .login-card{width:min(480px,100%);margin:0}
 .login-card form{display:grid;gap:14px;margin-top:22px}
 .login-card label{display:grid;gap:6px;color:var(--mut);font-size:13px}
-#admin-code-wrap[hidden]{display:none!important}
+#admin-code-wrap[hidden],#admin-email-wrap[hidden],#admin-password-wrap[hidden],#admin-back-to-password[hidden],#admin-forgot-password[hidden]{display:none!important}
 .login-card input{width:100%}
 .login-card .btn{justify-self:start}
+.login-password-field{display:flex;gap:8px;align-items:center}
+.login-password-field input{flex:1;min-width:0}
+.password-toggle,.login-links button{border:0;background:transparent;color:var(--gold2);font:inherit;font-size:12px;text-decoration:underline;cursor:pointer;padding:8px}
+.login-links{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:-4px;font-size:12px}
+.login-links a{color:var(--gold2)}
+.login-card input:focus-visible,.login-card button:focus-visible,.login-links a:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
+@media(max-width:480px){.login-shell{padding:16px}.login-card{padding:18px}.login-links{align-items:flex-start;flex-direction:column}}

@@ -48,17 +48,29 @@
     }
   }
 
-  function loginLinks() {
+  function loginLinks(product) {
     const wrap = document.createElement("span");
     wrap.append("Connecte-toi pour continuer : ");
+    const returnPath = product === "smc_license" ? "/indicateur-smc" : "/paiement";
+    const makeHref = (path) => {
+      const url = new URL(path, window.location.origin);
+      url.searchParams.set("return", returnPath);
+      url.searchParams.set("checkout", product);
+      return url.pathname + url.search;
+    };
+    const rememberCheckout = () => {
+      try { window.sessionStorage.setItem("pendingCheckoutProduct", product); } catch { /* storage can be disabled */ }
+    };
     const login = document.createElement("a");
-    login.href = "/login";
+    login.href = makeHref("/login");
     login.textContent = "connexion";
+    login.addEventListener("click", rememberCheckout);
     const sep = document.createTextNode(" ou ");
     const signup = document.createElement("a");
-    signup.href = "/signup";
+    signup.href = makeHref("/signup");
     signup.textContent = "créer un compte";
-    wrap.append(login, sep, signup, ". Reviens ensuite sur cette page.");
+    signup.addEventListener("click", rememberCheckout);
+    wrap.append(login, sep, signup, ". Le paiement reprendra automatiquement après connexion.");
     return wrap;
   }
 
@@ -138,7 +150,7 @@
     const { status, data } = await requestJson("/api/payments/checkout", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ product }),
     });
-    if (status === 401) return say("", true, loginLinks());
+    if (status === 401) return say("", true, loginLinks(product));
     if (!data.ok) return say(data.message || "Le paiement est momentanément indisponible.", true);
     if (data.mode === "inline" && data.ref && typeof data.payment_url === "string") return openInlineCheckout(data.ref, data.payment_url);
     if (data.mode === "redirect" && typeof data.url === "string" && /^https:\/\//i.test(data.url)) return window.location.assign(data.url);
@@ -160,7 +172,7 @@
       body: JSON.stringify(body),
     });
     button.disabled = false;
-    if (status === 401) return say("", true, loginLinks());
+    if (status === 401) return say("", true, loginLinks(product));
     if (!data.ok) {
       return say(data.message || "Le paiement est momentanément indisponible. Réessaie dans un instant.", true);
     }
@@ -230,6 +242,18 @@
     });
     followReturn();
     loadMyLicences();
+    const params = new URLSearchParams(window.location.search);
+    const requestedProduct = params.get("checkout");
+    let rememberedProduct = "";
+    try { rememberedProduct = window.sessionStorage.getItem("pendingCheckoutProduct") || ""; } catch { /* storage can be disabled */ }
+    if (requestedProduct && requestedProduct === rememberedProduct) {
+      try { window.sessionStorage.removeItem("pendingCheckoutProduct"); } catch { /* storage can be disabled */ }
+      params.delete("checkout");
+      const query = params.toString();
+      window.history.replaceState({}, document.title, `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`);
+      const target = buttons.find((button) => button.dataset.checkoutProduct === requestedProduct && !button.disabled);
+      if (target) window.setTimeout(() => target.click(), 0);
+    }
   }
 
   const ORDER_STATUS = { pending: "en attente de paiement", paid: "payée", review: "en vérification", failed: "échouée", cancelled: "annulée" };

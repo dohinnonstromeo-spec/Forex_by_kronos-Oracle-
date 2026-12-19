@@ -57,7 +57,7 @@
         <li>Support WhatsApp</li>
         <li>Groupe privé</li>
       </ul>
-      <p><a class="payment-method-button is-inline" href="#licence">Obtenir ma licence</a></p>
+      <p><button type="button" class="payment-method-button is-inline" data-checkout-product="smc_license" data-checkout-label="Payer maintenant" disabled>Chargement du paiement…</button></p>
     </section>
 
     <section class="smc-section" id="fonctionnalites">
@@ -153,10 +153,10 @@
             <li><span data-icon="check"></span>Accès au groupe privé des utilisateurs</li>
           </ul>
           <div data-checkout-block>
-            <label for="smc-whatsapp">Ton numéro WhatsApp (pour recevoir ta licence après paiement)</label>
+            <label for="smc-whatsapp">WhatsApp (facultatif, pour recevoir ta licence après paiement)</label>
             <input id="smc-whatsapp" type="tel" inputmode="tel" autocomplete="tel" placeholder="+229 …" data-checkout-whatsapp>
           </div>
-          <button type="button" class="analysis-submit" data-checkout-product="smc_license" disabled>Bientôt disponible</button>
+          <button type="button" class="analysis-submit" data-checkout-product="smc_license" data-checkout-label="Payer maintenant" disabled>Chargement du paiement…</button>
           <div class="checkout-message" data-checkout-message role="status" aria-live="polite" hidden></div>
           <p class="smc-disclaimer" data-checkout-block>Tu paies en ligne, puis ta licence apparaît dans ton compte ci-dessous. Tu la reçois aussi sur WhatsApp.</p>
         </div>
@@ -201,7 +201,7 @@
 
   <script src="/assets/oracle-icons.js" defer></script>
   <script src="/assets/auth.js" defer></script>
-  <script src="/assets/payments.js" defer></script>
+  <script src="/assets/payments.js?v=20261219-2" defer></script>
   <script src="/assets/nav-active.js" defer></script>
   <script src="/assets/viceinte-ui.js" defer></script>
 </body>

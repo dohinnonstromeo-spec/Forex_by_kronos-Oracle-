@@ -13581,6 +13581,10 @@ const LEGACY_ADMIN_PATHS = new Set([
 ]);
 
 async function serveStatic(res, pathname, req = null) {
+  if (pathname === "/favicon.ico") {
+    sendRedirect(res, "/favicon.svg?v=20261219-2");
+    return;
+  }
   if (LEGACY_ADMIN_PATHS.has(pathname)) {
     sendRedirect(res, "/command-center/");
     return;
@@ -13686,9 +13690,11 @@ async function serveStatic(res, pathname, req = null) {
       renderedHtml = renderedHtml.replace(/(<meta\s+property=["']og:image["']\s+content=["'])[^"']*(["'][^>]*>)/gi, "$1" + ogUrl + "$2");
       renderedHtml = renderedHtml.replace(/(<meta\s+name=["']twitter:image["']\s+content=["'])[^"']*(["'][^>]*>)/gi, "$1" + ogUrl + "$2");
     }
-    const iconUrl = imageChoices["brand.favicon"] || "/assets/icon-192.png";
+    const configuredIcon = String(imageChoices["brand.favicon"] || "").trim();
+    const isLegacyLettermark = /^\/assets\/icon-(?:192|512)(?:-maskable)?\.png(?:[?#].*)?$/i.test(configuredIcon);
+    const iconUrl = configuredIcon && !isLegacyLettermark ? configuredIcon : "/favicon.svg?v=20261219-2";
     if (/<link\s+[^>]*rel=["'](?:shortcut\s+)?icon["']/i.test(renderedHtml)) renderedHtml = renderedHtml.replace(/(<link\s+[^>]*rel=["'](?:shortcut\s+)?icon["'][^>]*href=["'])[^"']*(["'][^>]*>)/i, "$1" + iconUrl + "$2");
-    else renderedHtml = renderedHtml.replace(/<\/head>/i, '  <link rel="icon" href="' + iconUrl + '">\n</head>');
+    else renderedHtml = renderedHtml.replace(/<\/head>/i, '  <link rel="icon" type="image/svg+xml" href="' + iconUrl + '">\n</head>');
     renderedHtml = renderedHtml.replace(/<\/head>/i, '  <link rel="stylesheet" href="/theme.css">\n</head>');
     renderedHtml = renderedHtml.replace(/<\/body>/i, '  <script src="/assets/site-images.js" defer></script>\n</body>');
   }

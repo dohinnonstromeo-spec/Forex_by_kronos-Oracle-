@@ -4,23 +4,27 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=20261219-2">
   <title>Connexion administrateur · Oracle</title>
-  <link rel="stylesheet" href="ui/admin.css">
-  <link rel="stylesheet" href="ui/login.css">
-  <script src="ui/login.js" defer></script>
+  <link rel="stylesheet" href="ui/admin.css?v=20261219-2">
+  <link rel="stylesheet" href="ui/login.css?v=20261219-2">
+  <script src="ui/login.js?v=20261219-2" defer></script>
 </head>
 <body>
   <main class="login-shell">
     <section class="card login-card">
       <p class="eyebrow">Espace protégé</p>
       <h1>Connexion admin</h1>
-      <p class="sub">Accès réservé aux membres de l’équipe autorisés.</p>
+      <p class="sub" id="admin-login-subtitle">Accès réservé aux membres de l’équipe autorisés. Le code 2FA sera demandé uniquement si ce compte l’a activé.</p>
       <form id="admin-login-form">
-        <label>Email<input name="email" type="email" autocomplete="username" required maxlength="254"></label>
-        <label>Mot de passe<input name="password" type="password" autocomplete="current-password" required maxlength="1024"></label>
+        <label id="admin-email-wrap">Email<input name="email" type="email" autocomplete="username" required maxlength="254"></label>
+        <label id="admin-password-wrap">Mot de passe
+          <span class="login-password-field"><input id="admin-password" name="password" type="password" autocomplete="current-password" required maxlength="1024"><button type="button" class="password-toggle" id="admin-password-toggle" aria-controls="admin-password" aria-pressed="false">Afficher</button></span>
+        </label>
         <label id="admin-code-wrap" hidden>Code d’authentification<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>
+        <div class="login-links"><a id="admin-forgot-password" href="/forgot-password">Mot de passe oublié ?</a><button type="button" id="admin-back-to-password" hidden>Revenir aux identifiants</button></div>
         <p id="admin-login-error" class="banner" role="alert" hidden></p>
-        <button class="btn gold" type="submit">Continuer</button>
+        <button class="btn gold" id="admin-login-submit" type="submit">Se connecter</button>
       </form>
     </section>
   </main>

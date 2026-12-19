@@ -6,6 +6,14 @@
     return fetch(url, { ...options, signal: AbortSignal.timeout(CLIENT_REQUEST_TIMEOUT_MS) });
   }
 
+  function safeCheckoutReturn() {
+    const params = new URLSearchParams(window.location.search);
+    const path = params.get("return");
+    const productByPath = { "/indicateur-smc": "smc_license", "/paiement": "premium_monthly" };
+    const product = productByPath[path];
+    return product && params.get("checkout") === product ? `${path}?checkout=${encodeURIComponent(product)}` : "";
+  }
+
   document.querySelectorAll('input[type=password]').forEach((input, index) => {
     if (input.closest('.password-field')) return;
 
@@ -99,7 +107,7 @@
         const data = await response.json();
         if (!data.ok) throw new Error(data.error || "Action impossible.");
         setMessage("Accès validé. Redirection...", false);
-        window.location.href = "/dashboard";
+        window.location.href = safeCheckoutReturn() || "/dashboard";
       } catch (error) {
         setMessage(error.message || "Erreur de connexion.", true);
       } finally {

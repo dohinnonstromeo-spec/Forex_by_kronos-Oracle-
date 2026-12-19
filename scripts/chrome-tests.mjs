@@ -52,7 +52,7 @@ test("pages publiques : les liens pilotés par auth.js et le CMS sont présents"
 
 test("pages publiques : auth.js est chargé (sinon « Connexion » resterait affiché aux membres)", async () => {
   for (const [file] of sitePages) {
-    assert.ok((await read(file)).includes('src="/assets/auth.js"'), `${file} ne charge pas auth.js`);
+    assert.match(await read(file), /src="\/assets\/auth\.js(?:\?[^\"]*)?"/, `${file} ne charge pas auth.js`);
   }
 });
 
@@ -123,6 +123,36 @@ test("couche de design Viceinté : chaque page charge la feuille de style, le sc
     assert.match(html, /\/assets\/viceinte-ui\.js/, `${file} : script absent`);
     assert.match(html, /class="[^"]*vx-brand/, `${file} : logo Viceinté absent`);
   }
+});
+
+test("connexion admin : 2FA différée, mot de passe affichable et récupération accessible", async () => {
+  const [html, css, js] = await Promise.all([
+    read("admin/login.html"), read("admin/ui/login.css"), read("admin/ui/login.js"),
+  ]);
+  assert.match(html, /id="admin-code-wrap" hidden/);
+  assert.match(css, /#admin-code-wrap\[hidden\][^{]*\{display:none!important\}/);
+  assert.match(js, /result\.requiresTwoFactor/);
+  assert.match(js, /codeWrap\.hidden = false/);
+  assert.match(html, /id="admin-password-toggle"/);
+  assert.match(js, /password\.type = visible \? "text" : "password"/);
+  assert.match(html, /href="\/forgot-password"/);
+});
+
+test("paiement SMC : le CTA principal démarre le checkout iKeePay", async () => {
+  const [html, js] = await Promise.all([read("indicateur-smc.html"), read("assets/payments.js")]);
+  assert.match(html, /<button[^>]*data-checkout-product="smc_license"[^>]*data-checkout-label="Payer maintenant"/);
+  assert.match(html, /payments\.js\?v=20261219-2/);
+  assert.match(js, /data\.mode === "inline"[\s\S]*openInlineCheckout/);
+  assert.match(js, /pendingCheckoutProduct/);
+});
+
+test("favicon VICEINTE remplace le fallback historique O", async () => {
+  const [server, icon, manifest] = await Promise.all([read("server.mjs"), read("favicon.svg"), read("manifest.json")]);
+  assert.match(server, /favicon\.svg\?v=20261219-2/);
+  assert.match(server, /isLegacyLettermark/);
+  assert.match(icon, /<svg[^>]*viewBox="0 0 64 64"/);
+  assert.match(manifest, /favicon\.svg\?v=20261219-2/);
+  assert.doesNotMatch(manifest, /icon-192\.png|icon-512\.png/);
 });
 
 test("polices hébergées : aucun appel à Google Fonts dans les feuilles de style", async () => {

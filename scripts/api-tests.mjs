@@ -626,6 +626,14 @@ test("public surface: security headers are present on the home page", async () =
   assert.match(html, /href="\/theme\.css"/);
   assert.match(html, /src="\/assets\/site-images\.js"/);
   assert.match(html, /data-image-slot="home\.hero"/);
+  assert.match(html, /rel="icon" type="image\/svg\+xml" href="\/favicon\.svg\?v=20261219-2"/);
+  const icon = await fetch(`${BASE}/favicon.svg?v=20261219-2`);
+  assert.equal(icon.status, 200);
+  assert.match(icon.headers.get("content-type") || "", /image\/svg\+xml/);
+  assert.match(await icon.text(), /viewBox="0 0 64 64"/);
+  const legacyIcon = await fetch(`${BASE}/favicon.ico`, { redirect: "manual" });
+  assert.equal(legacyIcon.status, 302);
+  assert.equal(legacyIcon.headers.get("location"), "/favicon.svg?v=20261219-2");
 });
 test("public surface: internal files and traversal are not served", async () => {
   for (const path of ["/secret.dev", "/server.mjs", "/scripts/api-tests.mjs", "/..%5c..%5csecret.dev"]) {
