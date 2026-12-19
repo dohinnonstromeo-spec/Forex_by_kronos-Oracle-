@@ -148,3 +148,18 @@ test("accueil : feuille de style et script propres à l'accueil, illustration SM
     assert.ok(html.includes(hook), `repère manquant dans l'accueil : ${hook}`);
   }
 });
+
+test("paiement iKeePay inline : iframe restreinte, messages d'origine vérifiée et page de suivi présente", async () => {
+  const html = await read("paiement.html");
+  const js = await read("assets/payments.js");
+  const css = await read("assets/viceinte-design.css");
+  assert.match(html, /data-payment-tracking/);
+  assert.match(html, /data-ikeepay-modal-root/);
+  assert.match(js, /event\.origin !== "https:\/\/ikeepay\.com"/);
+  assert.match(js, /event\.source !== frame\.contentWindow/);
+  assert.match(js, /\/api\/payments\/claim/);
+  assert.match(js, /setTimeout\(refreshTracking, 6000\)/);
+  assert.match(js, /textContent/);
+  assert.match(css, /\.ikeepay-modal[^\n]*width:min\(450px,100%\)/);
+  assert.match(css, /\.ikeepay-modal[^\n]*height:min\(85vh/);
+});

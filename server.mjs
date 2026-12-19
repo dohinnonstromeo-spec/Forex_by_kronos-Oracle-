@@ -1456,7 +1456,7 @@ const SECURITY_CSP = [
   "img-src 'self' data:",
   "font-src 'self' https://fonts.gstatic.com data:",
   "connect-src 'self'",
-  "frame-src https://s.tradingview.com",
+  "frame-src https://s.tradingview.com https://ikeepay.com",
   "frame-ancestors 'self'",
   "object-src 'none'",
   "form-action 'self'",
@@ -2963,6 +2963,11 @@ const handlePaymentRoute = createPaymentRoutes({
     const windowMs = 10 * 60 * 1000;
     const entry = await incrementRateLimitEntry("promo-check", clientFingerprint(req), windowMs);
     return { ok: entry.count <= 8, retryAfterSeconds: Math.max(1, Math.ceil((entry.firstAttemptAt + windowMs - Date.now()) / 1000)) };
+  },
+  consumePaymentClaimAttempt: async (_req, userId) => {
+    const windowMs = 10 * 60 * 1000;
+    const entry = await incrementRateLimitEntry("payment-claim", String(userId || "unknown").slice(0, 160), windowMs);
+    return { ok: entry.count <= 5, retryAfterSeconds: Math.max(1, Math.ceil((entry.firstAttemptAt + windowMs - Date.now()) / 1000)) };
   },
   consumeAdminFinanceAttempt: async (req, admin) => {
     const write = !["GET", "HEAD", "OPTIONS"].includes(String(req.method || "GET").toUpperCase());

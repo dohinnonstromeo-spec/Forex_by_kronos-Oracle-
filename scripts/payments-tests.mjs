@@ -76,11 +76,12 @@ test("produits : prix modifiables par variable d'environnement", () => {
 
 function setup(envOverrides = {}, { loggedIn = true, admin = true } = {}) {
   const db = new DatabaseSync(":memory:");
-  db.exec("CREATE TABLE users (id text PRIMARY KEY, name text, email text)");
-  db.prepare("INSERT INTO users VALUES (?, ?, ?)").run("u1", "Ama Test", "ama@test.dev");
+  db.exec("CREATE TABLE users (id text PRIMARY KEY, name text, email text, plan text DEFAULT 'free', premium_until text)");
+  db.prepare("INSERT INTO users (id,name,email) VALUES (?,?,?)").run("u1", "Ama Test", "ama@test.dev");
+  db.prepare("INSERT INTO users (id,name,email) VALUES (?,?,?)").run("u2", "Autre Test", "autre@test.dev");
   PAYMENT_SCHEMA_STATEMENTS.forEach((statement) => db.exec(statement));
   const premiumCalls = [];
-  const state = { body: {}, loggedIn, admin, audit: [], adminAuthStatus: 403, blockAdminFinance: false };
+  const state = { body: {}, loggedIn, userId: "u1", userEmail: "ama@test.dev", admin, audit: [], adminAuthStatus: 403, blockAdminFinance: false };
   const routes = createPaymentRoutes({
     env: envOverrides,
     sqlRun: async (sql, params = []) => db.prepare(sql).run(...params),
@@ -105,7 +106,7 @@ function setup(envOverrides = {}, { loggedIn = true, admin = true } = {}) {
     sendJson: (res, status, data) => { res.status = status; res.body = data; },
     readBody: async () => state.body,
     requireAdmin: async () => (state.admin ? { ok: true, user: { id: "admin1", email: "admin@test.dev" } } : { ok: false, status: state.adminAuthStatus, error: "admin_required" }),
-    currentSession: async () => (state.loggedIn ? { user: { id: "u1", name: "Ama Test", email: "ama@test.dev" } } : null),
+    currentSession: async () => (state.loggedIn ? { user: { id: state.userId, name: state.userId === "u1" ? "Ama Test" : "Autre Test", email: state.userEmail } } : null),
     activatePremium: async (userId, days, source) => { premiumCalls.push({ userId, days, source }); },
     publicOrigin: () => "https://site.test",
     logAdminAction: async (_req, _admin, action, target, detail) => { state.audit.push({ action, target, detail }); },
@@ -129,6 +130,100 @@ test("checkout : refuse sans connexion et produit inconnu", async () => {
   assert.equal((await call("POST", "/api/payments/checkout", { body: { product: "smc_license" } })).res.status, 401);
   state.loggedIn = true;
   assert.equal((await call("POST", "/api/payments/checkout", { body: { product: "inconnu" } })).res.status, 400);
+});
+
+test("iKeePay inline checkout returns the public checkout URL and creates no order without its public key", async () => {
+  const missingKey = setup({ PAYMENT_PROVIDER: "ikeepay_inline", IKEEPAY_SECRET_KEY: "never-in-url" });
+  const refused = await missingKey.call("POST", "/api/payments/checkout", { body: { product: "smc_license" } });
+  assert.equal(refused.res.status, 503);
+  assert.equal(missingKey.db.prepare("SELECT COUNT(*) AS n FROM payment_orders").get().n, 0);
+
+  const ctx = setup({ PAYMENT_PROVIDER: "ikeepay_inline", IKEEPAY_PUBLIC_KEY: "pk_public_test", IKEEPAY_SECRET_KEY: "never-in-url" });
+  const checkout = await ctx.call("POST", "/api/payments/checkout", { body: { product: "smc_license" } });
+  assert.equal(checkout.res.status, 200);
+  assert.equal(checkout.res.body.mode, "inline");
+  assert.equal(typeof checkout.res.body.ref, "string");
+  const url = new URL(checkout.res.body.payment_url);
+  assert.equal(url.origin, "https://ikeepay.com");
+  assert.equal(url.pathname, "/checkout/v1/inline");
+  assert.equal(url.searchParams.get("pk"), "pk_public_test");
+  assert.equal(url.searchParams.get("amount"), "19900");
+  assert.equal(url.searchParams.get("currency"), "XOF");
+  assert.equal(url.searchParams.get("order_id"), checkout.res.body.ref);
+  assert.equal(url.searchParams.get("email"), "ama@test.dev");
+  assert.equal(url.searchParams.get("redirect_url"), `https://site.test/paiement?ref=${checkout.res.body.ref}`);
+  assert.doesNotMatch(checkout.res.body.payment_url, /never-in-url/);
+  assert.deepEqual(await resolvePaymentProvider({ PAYMENT_PROVIDER: "ikeepay_inline", IKEEPAY_PUBLIC_KEY: "pk_public_test" }).verifyTransaction(), { enabled: false, verified: false });
+  assert.equal(ctx.db.prepare("SELECT status FROM payment_orders WHERE id=?").get(checkout.res.body.ref).status, "pending");
+});
+
+test("iKeePay claim is owner-only, rate-limited, idempotent, and never delivers", async () => {
+  const ctx = setup({ PAYMENT_PROVIDER: "ikeepay_inline", IKEEPAY_PUBLIC_KEY: "pk_public_test" });
+  const checkout = await ctx.call("POST", "/api/payments/checkout", { body: { product: "smc_license" } });
+  const ref = checkout.res.body.ref;
+  ctx.state.userId = "u2"; ctx.state.userEmail = "autre@test.dev";
+  assert.equal((await ctx.call("POST", "/api/payments/claim", { body: { ref } })).res.status, 404);
+  assert.equal((await ctx.call("GET", `/api/payments/status?ref=${ref}`)).res.status, 404);
+  ctx.state.userId = "u1"; ctx.state.userEmail = "ama@test.dev";
+  const claim = await ctx.call("POST", "/api/payments/claim", { body: { ref } });
+  assert.equal(claim.res.status, 200);
+  assert.equal(claim.res.body.status, "review");
+  assert.equal(ctx.db.prepare("SELECT status FROM payment_orders WHERE id=?").get(ref).status, "review");
+  assert.ok(JSON.parse(ctx.db.prepare("SELECT meta FROM payment_orders WHERE id=?").get(ref).meta).clientPaymentClaim.reportedAt);
+  assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM mt5_licenses").get().n, 0);
+  assert.equal(ctx.premiumCalls.length, 0);
+  const notification = ctx.db.prepare("SELECT kind,target,detail FROM admin_notifications WHERE target=?").get(ref);
+  assert.equal(notification.kind, "payment_claimed");
+  assert.equal(JSON.parse(notification.detail).email, "ama@test.dev");
+  assert.equal((await ctx.call("POST", "/api/payments/claim", { body: { ref } })).res.body.alreadyClaimed, true);
+  assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM admin_notifications WHERE target=?").get(ref).n, 1);
+  for (let attempt = 0; attempt < 3; attempt += 1) assert.equal((await ctx.call("POST", "/api/payments/claim", { body: { ref } })).res.status, 200);
+  assert.equal((await ctx.call("POST", "/api/payments/claim", { body: { ref } })).res.status, 429);
+  const status = await ctx.call("GET", `/api/payments/status?ref=${ref}`);
+  assert.equal(status.res.status, 200);
+  assert.equal(status.res.body.status, "review");
+  assert.equal(status.res.body.total, 19900);
+  assert.equal(status.res.body.payment_url.startsWith("https://ikeepay.com/checkout/v1/inline?"), true);
+  const manual = await ctx.call("POST", "/api/admin/orders/mark-paid", { body: { orderId: ref } });
+  assert.equal(manual.res.status, 200);
+  assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM mt5_licenses WHERE order_id=?").get(ref).n, 1);
+  const paidStatus = await ctx.call("GET", `/api/payments/status?ref=${ref}`);
+  assert.equal(paidStatus.res.body.status, "paid");
+  assert.equal(paidStatus.res.body.delivery.kind, "smc_license");
+});
+
+test("iKeePay inline webhook requires token and exact XOF amount, then delivers only once", async () => {
+  const ctx = setup({ PAYMENT_PROVIDER: "ikeepay_inline", IKEEPAY_PUBLIC_KEY: "pk_public_test", IKEEPAY_WEBHOOK_TOKEN: "inline-token" });
+  const createOrder = async () => (await ctx.call("POST", "/api/payments/checkout", { body: { product: "smc_license" } })).res.body.ref;
+  const missingAmountRef = await createOrder();
+  const missingAmountBody = JSON.stringify({ reference: missingAmountRef, status: "success", currency: "XOF" });
+  assert.equal((await ctx.call("POST", "/api/payments/webhook", { rawBody: missingAmountBody })).res.status, 401);
+  const missingAmount = await ctx.call("POST", "/api/payments/webhook?k=inline-token", { rawBody: missingAmountBody });
+  assert.equal(missingAmount.res.body.review, true);
+  assert.equal(ctx.db.prepare("SELECT status FROM payment_orders WHERE id=?").get(missingAmountRef).status, "review");
+
+  const wrongAmountRef = await createOrder();
+  const wrongAmount = await ctx.call("POST", "/api/payments/webhook?k=inline-token", {
+    rawBody: JSON.stringify({ reference: wrongAmountRef, status: "success", amount: 19901, currency: "XOF" }),
+  });
+  assert.equal(wrongAmount.res.body.review, true);
+  assert.equal(ctx.db.prepare("SELECT status FROM payment_orders WHERE id=?").get(wrongAmountRef).status, "review");
+
+  const wrongCurrencyRef = await createOrder();
+  const wrongCurrency = await ctx.call("POST", "/api/payments/webhook?k=inline-token", {
+    rawBody: JSON.stringify({ reference: wrongCurrencyRef, status: "success", amount: 19900, currency: "EUR" }),
+  });
+  assert.equal(wrongCurrency.res.body.review, true);
+  assert.equal(ctx.db.prepare("SELECT status FROM payment_orders WHERE id=?").get(wrongCurrencyRef).status, "review");
+
+  const paidRef = await createOrder();
+  const paidBody = JSON.stringify({ reference: paidRef, status: "success", amount: 19900, currency: "XOF" });
+  const paid = await ctx.call("POST", "/api/payments/webhook?k=inline-token", { rawBody: paidBody });
+  assert.equal(paid.res.status, 200);
+  assert.equal((await ctx.call("POST", "/api/payments/webhook?k=inline-token", { rawBody: paidBody })).res.status, 200);
+  assert.equal(ctx.db.prepare("SELECT status FROM payment_orders WHERE id=?").get(paidRef).status, "paid");
+  assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM mt5_licenses WHERE order_id=?").get(paidRef).n, 1);
+  assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM mt5_licenses").get().n, 1);
 });
 
 test("mode manuel : commande, validation admin, licence créée une seule fois", async () => {

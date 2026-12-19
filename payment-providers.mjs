@@ -74,6 +74,47 @@ function firstString(...values) {
   return "";
 }
 
+function createWebhookVerifier({ webhookSecret, webhookToken = "", signatureHeader, paidStatuses, tolerantWebhook = false }) {
+  return async function verifyWebhook({ headers = {}, rawBody = "", query = null }) {
+    if (!webhookSecret && !webhookToken) return { ok: false, error: "payment_provider_not_configured" };
+    if (webhookToken) {
+      const provided = String(query?.get?.("k") || "");
+      if (!provided || !safeEqualText(provided, webhookToken)) return { ok: false, error: "invalid_token" };
+    }
+    if (webhookSecret) {
+      const signature = headers[signatureHeader];
+      if (!verifyHmacSignature(webhookSecret, rawBody, Array.isArray(signature) ? signature[0] : signature)) {
+        return { ok: false, error: "invalid_signature" };
+      }
+    }
+    let body;
+    try { body = JSON.parse(rawBody); } catch { return { ok: false, error: "invalid_json" }; }
+    const orderMatch = tolerantWebhook ? rawBody.match(/\bord_[0-9a-f]{16}\b/) : null;
+    const orderId = firstString(
+      body.reference, body.metadata?.order_id, body.data?.reference, body.data?.metadata?.order_id, body.order_id,
+      orderMatch?.[0],
+    );
+    const status = firstString(
+      body.status, body.data?.status, body.event,
+      tolerantWebhook ? deepFind(body, ["status", "state", "payment_status", "transaction_status"]) : "",
+    ).toLowerCase();
+    const rawAmount = body.amount ?? body.data?.amount ?? (tolerantWebhook ? deepFind(body, ["amount", "montant", "total"]) : undefined);
+    const amount = rawAmount === undefined || rawAmount === null || rawAmount === "" ? null : Number(rawAmount);
+    const currency = firstString(body.currency, body.data?.currency,
+      tolerantWebhook ? deepFind(body, ["currency", "devise"]) : "").toUpperCase() || null;
+    const product = firstString(body.product, body.metadata?.product, body.data?.product, body.data?.metadata?.product,
+      tolerantWebhook ? deepFind(body, ["product", "product_id", "productId"]) : "") || null;
+    return {
+      ok: Boolean(orderId), error: orderId ? undefined : "missing_reference", orderId,
+      paid: paidStatuses.includes(status), amount: Number.isFinite(amount) ? amount : null,
+      amountProvided: rawAmount !== undefined && rawAmount !== null && rawAmount !== "",
+      currency, product,
+      providerRef: firstString(body.id, body.transaction_id, body.data?.id, body.data?.transaction_id,
+        tolerantWebhook ? deepFind(body, ["transaction_id", "transactionId", "id"]) : ""),
+    };
+  };
+}
+
 // Cherche dans un JSON (même imbriqué) la première valeur d'une des clés données.
 function deepFind(value, keys, depth = 0) {
   if (!value || typeof value !== "object" || depth > 5) return undefined;
@@ -98,6 +139,7 @@ function createHttpProvider(env, { name = "http", extraHeaders = {}, webhookToke
   const signatureHeader = String(env.PAYMENT_WEBHOOK_SIGNATURE_HEADER || "x-signature").trim().toLowerCase();
   const paidStatuses = listFromEnv(env.PAYMENT_PAID_STATUSES, DEFAULT_PAID_STATUSES);
   const timeoutMs = Math.max(2000, Math.min(60_000, Number(env.PAYMENT_TIMEOUT_MS) || 15_000));
+  const verifyWebhook = createWebhookVerifier({ webhookSecret, signatureHeader, paidStatuses, webhookToken, tolerantWebhook });
 
   const configured = Boolean(/^https:\/\//i.test(baseUrl) && apiKey && (webhookSecret || webhookToken));
 
@@ -142,58 +184,7 @@ function createHttpProvider(env, { name = "http", extraHeaders = {}, webhookToke
       const providerRef = firstString(data.id, data.reference, data.transaction_id, data.data?.id, data.data?.transaction_id);
       return { url, providerRef };
     },
-    async verifyWebhook({ headers = {}, rawBody = "", query = null }) {
-      if (!configured) return { ok: false, error: "payment_provider_not_configured" };
-      let authenticated = false;
-      if (webhookToken) {
-        // Jeton secret placé dans l'adresse enregistrée chez le service : …/webhook?k=JETON
-        const provided = String(query?.get?.("k") || "");
-        if (!provided || !safeEqualText(provided, webhookToken)) return { ok: false, error: "invalid_token" };
-        authenticated = true;
-      }
-      if (webhookSecret) {
-        const signature = headers[signatureHeader];
-        if (!verifyHmacSignature(webhookSecret, rawBody, Array.isArray(signature) ? signature[0] : signature)) {
-          return { ok: false, error: "invalid_signature" };
-        }
-        authenticated = true;
-      }
-      if (!authenticated) return { ok: false, error: "invalid_signature" };
-      let body;
-      try {
-        body = JSON.parse(rawBody);
-      } catch {
-        return { ok: false, error: "invalid_json" };
-      }
-      // Mode tolérant (iKeePay) : on retrouve notre numéro de commande où qu'il soit dans le message.
-      const orderMatch = tolerantWebhook ? rawBody.match(/\bord_[0-9a-f]{16}\b/) : null;
-      const orderId = firstString(
-        body.reference, body.metadata?.order_id, body.data?.reference, body.data?.metadata?.order_id, body.order_id,
-        orderMatch?.[0],
-      );
-      const status = firstString(
-        body.status, body.data?.status, body.event,
-        tolerantWebhook ? deepFind(body, ["status", "state", "payment_status", "transaction_status"]) : "",
-      ).toLowerCase();
-      const rawAmount = body.amount ?? body.data?.amount ?? (tolerantWebhook ? deepFind(body, ["amount", "montant", "total"]) : undefined);
-      const amount = rawAmount === undefined || rawAmount === null || rawAmount === "" ? null : Number(rawAmount);
-      const currency = firstString(body.currency, body.data?.currency).toUpperCase() || null;
-      const product = firstString(body.product, body.metadata?.product, body.data?.product, body.data?.metadata?.product) || null;
-      return {
-        ok: Boolean(orderId),
-        error: orderId ? undefined : "missing_reference",
-        orderId,
-        paid: paidStatuses.includes(status),
-        amount: Number.isFinite(amount) ? amount : null,
-        amountProvided: rawAmount !== undefined && rawAmount !== null && rawAmount !== "",
-        currency,
-        product,
-        providerRef: firstString(
-          body.id, body.transaction_id, body.data?.id, body.data?.transaction_id,
-          tolerantWebhook ? deepFind(body, ["transaction_id", "transactionId", "id"]) : "",
-        ),
-      };
-    },
+    verifyWebhook,
   };
 }
 
@@ -230,6 +221,31 @@ function createIkeepayProvider(env) {
 
 export function resolvePaymentProvider(env = {}) {
   const name = String(env.PAYMENT_PROVIDER || "manual").trim().toLowerCase();
+  if (name === "ikeepay_inline") {
+    const publicKey = String(env.IKEEPAY_PUBLIC_KEY || "").trim();
+    const configured = Boolean(publicKey && publicKey.length <= 512 && !/[\u0000-\u0020\u007f]/.test(publicKey));
+    const webhookSecret = String(env.IKEEPAY_WEBHOOK_SECRET || "").trim();
+    const webhookToken = String(env.IKEEPAY_WEBHOOK_TOKEN || "").trim();
+    const signatureHeader = String(env.IKEEPAY_WEBHOOK_SIGNATURE_HEADER || "x-signature").trim().toLowerCase();
+    const paidStatuses = listFromEnv(env.IKEEPAY_PAID_STATUSES, DEFAULT_PAID_STATUSES);
+    const verifyWebhook = createWebhookVerifier({ webhookSecret, webhookToken, signatureHeader, paidStatuses, tolerantWebhook: true });
+    return {
+      name, mode: "inline", publicKey, isConfigured: () => configured,
+      async createCheckout({ order, user, returnUrl }) {
+        const amount = Number(order.amount);
+        if (String(order.currency).toUpperCase() !== "XOF" || !Number.isSafeInteger(amount) || amount < 1) {
+          throw new Error("ikeepay_inline_requires_integer_xof");
+        }
+        const params = new URLSearchParams({
+          pk: publicKey, amount: String(amount), currency: "XOF", order_id: order.id,
+          email: String(user?.email || ""), redirect_url: returnUrl,
+        });
+        return { url: `https://ikeepay.com/checkout/v1/inline?${params}` };
+      },
+      async verifyTransaction() { return { enabled: false, verified: false }; },
+      verifyWebhook,
+    };
+  }
   if (name === "ikeepay") return createIkeepayProvider(env);
   if (name === "http") return createHttpProvider(env);
   return createManualProvider(env);

@@ -13,8 +13,13 @@
   const promoButton = document.querySelector("[data-promo-apply]");
   const promoResult = document.querySelector("[data-promo-result]");
   const promoBanner = document.querySelector("[data-promo-banner]");
+  const trackingPanel = document.querySelector("[data-payment-tracking]");
+  const modalRoot = document.querySelector("[data-ikeepay-modal-root]");
   let catalog = new Map();
   let selectedPromoCode = "";
+  let trackingRef = "";
+  let trackingTimer = null;
+  let trackingLoading = false;
 
   function formatMoney(amount, currency) {
     try { return new Intl.NumberFormat("fr-FR", { style: "currency", currency, maximumFractionDigits: currency === "XOF" || currency === "JPY" ? 0 : 2 }).format(Number(amount)); }
@@ -72,6 +77,74 @@
     }
   }
 
+  function statusUrl(ref) { return `/paiement?ref=${encodeURIComponent(ref)}`; }
+
+  function openInlineCheckout(ref, rawUrl) {
+    let checkoutUrl;
+    try {
+      checkoutUrl = new URL(rawUrl);
+      if (checkoutUrl.origin !== "https://ikeepay.com" || checkoutUrl.pathname !== "/checkout/v1/inline") throw new Error("checkout_url_invalid");
+    } catch {
+      say("L'adresse de paiement reçue n'est pas valide. Contacte le support avec ta référence.", true);
+      return;
+    }
+    if (!modalRoot) return say("La fenêtre de paiement ne peut pas s'ouvrir sur cette page.", true);
+    const backdrop = document.createElement("div");
+    backdrop.className = "ikeepay-modal-backdrop";
+    const dialog = document.createElement("section");
+    dialog.className = "ikeepay-modal";
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.setAttribute("aria-label", "Paiement sécurisé iKeePay");
+    const title = document.createElement("h2");
+    title.textContent = "Paiement sécurisé iKeePay";
+    const closeButton = document.createElement("button");
+    closeButton.type = "button";
+    closeButton.className = "ikeepay-modal-close";
+    closeButton.setAttribute("aria-label", "Fermer le paiement");
+    closeButton.textContent = "×";
+    const frame = document.createElement("iframe");
+    frame.src = checkoutUrl.href;
+    frame.title = "Formulaire de paiement iKeePay";
+    frame.referrerPolicy = "no-referrer";
+    frame.allow = "payment";
+    dialog.append(title, closeButton, frame);
+    backdrop.append(dialog);
+    modalRoot.replaceChildren(backdrop);
+    const finish = () => {
+      window.removeEventListener("message", onMessage);
+      modalRoot.replaceChildren();
+      window.location.assign(statusUrl(ref));
+    };
+    const onMessage = async (event) => {
+      if (event.origin !== "https://ikeepay.com" || event.source !== frame.contentWindow) return;
+      const message = typeof event.data === "string" ? event.data : event.data?.type || event.data?.event;
+      if (message === "ikeepay-close") return finish();
+      if (message === "ikeepay-success") {
+        window.removeEventListener("message", onMessage);
+        modalRoot.replaceChildren();
+        await requestJson("/api/payments/claim", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref }),
+        });
+        window.location.assign(statusUrl(ref));
+      }
+    };
+    closeButton.addEventListener("click", finish);
+    window.addEventListener("message", onMessage);
+    closeButton.focus();
+  }
+
+  async function retryCheckout(product) {
+    const { status, data } = await requestJson("/api/payments/checkout", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ product }),
+    });
+    if (status === 401) return say("", true, loginLinks());
+    if (!data.ok) return say(data.message || "Le paiement est momentanément indisponible.", true);
+    if (data.mode === "inline" && data.ref && typeof data.payment_url === "string") return openInlineCheckout(data.ref, data.payment_url);
+    if (data.mode === "redirect" && typeof data.url === "string" && /^https:\/\//i.test(data.url)) return window.location.assign(data.url);
+    say(data.message || "Cette commande ne peut pas être relancée depuis la page de suivi.", true);
+  }
+
   async function startCheckout(button) {
     if (button.disabled) return;
     const product = button.dataset.checkoutProduct;
@@ -90,6 +163,10 @@
     if (status === 401) return say("", true, loginLinks());
     if (!data.ok) {
       return say(data.message || "Le paiement est momentanément indisponible. Réessaie dans un instant.", true);
+    }
+    if (data.mode === "inline" && typeof data.ref === "string" && typeof data.payment_url === "string") {
+      openInlineCheckout(data.ref, data.payment_url);
+      return;
     }
     if (data.mode === "redirect" && typeof data.url === "string" && /^https:\/\//i.test(data.url)) {
       say("Redirection vers la page de paiement sécurisée…");
@@ -125,6 +202,14 @@
     catalog = new Map(catalogData.products.map((item) => [item.id, item]));
     catalog.forEach((item, id) => updatePrices(id, { amount: item.discountedAmount ?? item.amount, baseAmount: item.baseAmount ?? item.amount, currency: item.currency }));
     if (promoBanner && catalogData.banner) { promoBanner.textContent = catalogData.banner; promoBanner.hidden = false; }
+    const reference = new URLSearchParams(window.location.search).get("ref");
+    if (reference && trackingPanel) {
+      trackingRef = reference;
+      document.querySelectorAll("[data-payment-form]").forEach((node) => { node.hidden = true; });
+      trackingPanel.hidden = false;
+      await refreshTracking();
+      return;
+    }
     if (!config.ok || !config.configured) {
       // Tarifs dynamiques restent visibles même si aucun fournisseur ne permet encore de payer.
       buttons.forEach((button) => {
@@ -149,6 +234,81 @@
 
   const ORDER_STATUS = { pending: "en attente de paiement", paid: "payée", review: "en vérification", failed: "échouée", cancelled: "annulée" };
   const LICENCE_STATUS = { draft: "en préparation", delivered: "prête", disabled: "désactivée" };
+
+  function trackingElement(tag, text, className = "") {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    node.textContent = text;
+    return node;
+  }
+
+  function renderTracking(data) {
+    if (!trackingPanel) return;
+    trackingPanel.replaceChildren();
+    trackingPanel.append(trackingElement("p", `Commande ${data.ref}`, "analysis-kicker"));
+    trackingPanel.append(trackingElement("p", `Total : ${formatMoney(data.total, data.currency)}`));
+    const actions = document.createElement("div");
+    actions.className = "ikeepay-tracking-actions";
+    if (data.status === "paid") {
+      trackingPanel.append(trackingElement("h2", "Paiement confirmé. Merci !"));
+      const delivery = data.delivery;
+      if (delivery?.kind === "smc_license") {
+        const state = LICENCE_STATUS[delivery.status] || delivery.status || "en préparation";
+        trackingPanel.append(trackingElement("p", `Ta licence est ${state}${delivery.expiresOn ? ` jusqu'au ${delivery.expiresOn}` : ""}.`));
+        if (delivery.accountsRequired) trackingPanel.append(trackingElement("p", "Indique tes comptes MT5 dans « Mes commandes et ma licence » pour préparer ton fichier."));
+      } else {
+        trackingPanel.append(trackingElement("p", delivery?.active ? "Ton accès Premium est actif." : "Ton paiement est confirmé; ton accès est en cours d'activation."));
+        if (delivery?.expiresAt) trackingPanel.append(trackingElement("p", `Accès valable jusqu'au ${delivery.expiresAt}.`));
+      }
+    } else if (["failed", "cancelled"].includes(data.status)) {
+      trackingPanel.append(trackingElement("h2", "Le paiement n'a pas abouti."));
+      trackingPanel.append(trackingElement("p", "Tu peux réessayer le paiement."));
+      const retry = trackingElement("button", "Réessayer", "analysis-submit");
+      retry.type = "button";
+      retry.addEventListener("click", () => retryCheckout(data.product));
+      actions.append(retry);
+    } else {
+      trackingPanel.append(trackingElement("h2", "En attente de confirmation du paiement…"));
+      trackingPanel.append(trackingElement("p", data.status === "review"
+        ? (data.claimedAt
+          ? "Ta déclaration a été reçue. La commande attend la confirmation du webhook ou la vérification manuelle dans iKeePay."
+          : "Le paiement est en vérification. Après confirmation dans iKeePay, l'accès sera activé.")
+        : "Dès confirmation, ta commande s'affiche ici."));
+      if (data.payment_url) {
+        const resume = trackingElement("button", "Reprendre le paiement", "analysis-submit");
+        resume.type = "button";
+        resume.addEventListener("click", () => openInlineCheckout(data.ref, data.payment_url));
+        actions.append(resume);
+      }
+      const verify = trackingElement("button", "Vérifier maintenant", "payment-method-button");
+      verify.type = "button";
+      verify.addEventListener("click", () => refreshTracking());
+      actions.append(verify);
+      const whatsApp = document.createElement("a");
+      whatsApp.className = "payment-method-button";
+      whatsApp.href = `https://wa.me/2290197961067?text=${encodeURIComponent(`Bonjour, je souhaite vérifier le paiement de la commande ${data.ref}.`)}`;
+      whatsApp.target = "_blank";
+      whatsApp.rel = "noopener noreferrer";
+      whatsApp.textContent = "Contacter WhatsApp avec la référence";
+      actions.append(whatsApp);
+    }
+    trackingPanel.append(actions);
+  }
+
+  async function refreshTracking() {
+    if (!trackingRef || trackingLoading) return;
+    trackingLoading = true;
+    if (trackingTimer) { clearTimeout(trackingTimer); trackingTimer = null; }
+    const { status, data } = await requestJson(`/api/payments/status?ref=${encodeURIComponent(trackingRef)}`);
+    trackingLoading = false;
+    if (status === 401) return say("", true, loginLinks());
+    if (status !== 200 || !data.ok) {
+      if (trackingPanel) trackingPanel.replaceChildren(trackingElement("p", data.message || "Impossible de charger le suivi de cette commande. Réessaie."));
+      return;
+    }
+    renderTracking(data);
+    if (["pending", "review"].includes(data.status)) trackingTimer = setTimeout(refreshTracking, 6000);
+  }
 
   function field(labelText, name, value, placeholder) {
     const wrap = document.createElement("div");

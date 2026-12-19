@@ -621,6 +621,7 @@ test("public surface: security headers are present on the home page", async () =
   assert.equal(res.headers.get("x-frame-options"), "DENY");
   assert.equal(res.headers.get("referrer-policy"), "strict-origin-when-cross-origin");
   assert.match(res.headers.get("content-security-policy") || "", /default-src/);
+  assert.match(res.headers.get("content-security-policy") || "", /frame-src[^;]*https:\/\/ikeepay\.com/);
   const html = await res.text();
   assert.match(html, /href="\/theme\.css"/);
   assert.match(html, /src="\/assets\/site-images\.js"/);

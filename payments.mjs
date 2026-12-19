@@ -136,6 +136,23 @@ function parseMeta(text) {
   }
 }
 
+function redactWebhookPayload(rawBody) {
+  try {
+    const value = JSON.parse(rawBody);
+    const clean = (item, key = "", depth = 0) => {
+      if (/(key|token|secret|password|signature|authorization|credential|auth)/i.test(key)) return "[REDACTED]";
+      if (depth > 8) return "[TRUNCATED]";
+      if (typeof item === "string") return item.slice(0, 1000);
+      if (Array.isArray(item)) return item.slice(0, 50).map((entry) => clean(entry, "", depth + 1));
+      if (item && typeof item === "object") return Object.fromEntries(Object.entries(item).slice(0, 80).map(([k, v]) => [k.slice(0, 100), clean(v, k, depth + 1)]));
+      return item;
+    };
+    return JSON.stringify(clean(value)).slice(0, 8000);
+  } catch {
+    return "[invalid or non-JSON body omitted]";
+  }
+}
+
 function parseJsonArray(text) {
   try { const value = JSON.parse(text || "[]"); return Array.isArray(value) ? value : []; } catch { return []; }
 }
@@ -245,6 +262,7 @@ export function createPaymentRoutes(deps) {
   let productCacheUntil = 0;
   let seedPromise = null;
   const promoFallbackLimits = new Map();
+  const claimFallbackLimits = new Map();
   const adminFinanceFallbackLimits = new Map();
 
   async function ensureCatalogSeed() {
@@ -342,6 +360,23 @@ export function createPaymentRoutes(deps) {
     entry.count += 1; promoFallbackLimits.set(ip, entry);
     if (promoFallbackLimits.size > 5000) for (const [key, value] of promoFallbackLimits) if (now - value.startedAt >= 10 * 60_000) promoFallbackLimits.delete(key);
     return { ok: entry.count <= 8, retryAfterSeconds: Math.max(1, Math.ceil((entry.startedAt + 10 * 60_000 - now) / 1000)) };
+  }
+
+  async function rateLimitPaymentClaim(req, userId) {
+    if (typeof deps.consumePaymentClaimAttempt === "function") return deps.consumePaymentClaimAttempt(req, userId);
+    const now = Date.now();
+    const key = String(userId || "unknown").slice(0, 180);
+    let entry = claimFallbackLimits.get(key);
+    if (!entry || now - entry.startedAt >= 10 * 60_000) {
+      if (claimFallbackLimits.size >= 10_000) {
+        for (const [oldKey, oldEntry] of claimFallbackLimits) if (now - oldEntry.startedAt >= 10 * 60_000) claimFallbackLimits.delete(oldKey);
+      }
+      if (!claimFallbackLimits.has(key) && claimFallbackLimits.size >= 10_000) return { ok: false, retryAfterSeconds: 600 };
+      entry = { startedAt: now, count: 0 };
+    }
+    entry.count += 1;
+    claimFallbackLimits.set(key, entry);
+    return { ok: entry.count <= 5, retryAfterSeconds: Math.max(1, Math.ceil((entry.startedAt + 10 * 60_000 - now) / 1000)) };
   }
 
   async function recordPromoRedemption(order) {
@@ -462,6 +497,9 @@ export function createPaymentRoutes(deps) {
     if (!provider.isConfigured()) {
       return sendJson(res, 503, { ok: false, error: "payment_unavailable", message: "Le paiement en ligne n'est pas encore disponible." });
     }
+    if (provider.mode === "inline" && (String(product.currency).toUpperCase() !== "XOF" || !Number.isSafeInteger(finalAmount) || finalAmount < 1)) {
+      return sendJson(res, 503, { ok: false, error: "payment_configuration_invalid", message: "Le paiement iKeePay exige un tarif entier configuré en XOF." });
+    }
 
     const meta = {
       baseAmount, discount, finalAmount, currency: product.currency,
@@ -499,7 +537,8 @@ export function createPaymentRoutes(deps) {
     const existingMeta = parseMeta(pendingOrder?.meta);
     const existing = pendingOrder && existingMeta.promoId === meta.promoId && existingMeta.promoCode === meta.promoCode
       && Math.abs(Number(pendingOrder.amount) - finalAmount) < 0.001 ? pendingOrder : null;
-    if (existing && provider.mode === "redirect" && existing.checkout_url) {
+    if (existing && ["redirect", "inline"].includes(provider.mode) && existing.checkout_url) {
+      if (provider.mode === "inline") return sendJson(res, 200, { ok: true, mode: "inline", ref: existing.id, payment_url: existing.checkout_url, reused: true });
       return sendJson(res, 200, { ok: true, orderId: existing.id, mode: "redirect", url: existing.checkout_url, reused: true });
     }
 
@@ -526,9 +565,15 @@ export function createPaymentRoutes(deps) {
         order,
         product,
         user: session.user,
-        returnUrl: `${origin}${product.kind === "smc_license" ? "/indicateur-smc" : "/paiement"}?commande=${encodeURIComponent(order.id)}`,
+        returnUrl: provider.mode === "inline"
+          ? `${origin}/paiement?ref=${encodeURIComponent(order.id)}`
+          : `${origin}${product.kind === "smc_license" ? "/indicateur-smc" : "/paiement"}?commande=${encodeURIComponent(order.id)}`,
         callbackUrl: `${origin}/api/payments/webhook`,
       });
+      if (provider.mode === "inline") {
+        await sqlRun("UPDATE payment_orders SET checkout_url = ?, updated_at = ? WHERE id = ?", [checkout.url, nowIso(), order.id]);
+        return sendJson(res, 200, { ok: true, mode: "inline", ref: order.id, payment_url: checkout.url });
+      }
       if (provider.mode === "redirect") {
         await sqlRun("UPDATE payment_orders SET checkout_url = ?, provider_ref = COALESCE(?, provider_ref), updated_at = ? WHERE id = ?", [checkout.url, checkout.providerRef || null, nowIso(), order.id]);
         return sendJson(res, 200, { ok: true, orderId: order.id, mode: "redirect", url: checkout.url });
@@ -549,6 +594,9 @@ export function createPaymentRoutes(deps) {
       rawBody = await readRawBody(req);
     } catch (error) {
       return sendJson(res, error.status || 400, { ok: false, error: error.message || "invalid_body" });
+    }
+    if (["ikeepay", "ikeepay_inline"].includes(provider.name)) {
+      deps.log?.("payments-ikeepay-webhook", `body=${redactWebhookPayload(rawBody)}`);
     }
     const verified = await provider.verifyWebhook({ headers: req.headers, rawBody, query: url?.searchParams });
     if (!verified.ok) {
@@ -587,6 +635,76 @@ export function createPaymentRoutes(deps) {
       [session.user.id],
     );
     return sendJson(res, 200, { ok: true, orders: orders.map(publicOrder), licences: licences.map(publicLicence) });
+  }
+
+  async function handlePaymentStatus(req, res, url) {
+    const session = await deps.currentSession(req);
+    if (!session?.user) return sendJson(res, 401, { ok: false, error: "login_required" });
+    const ref = String(url.searchParams.get("ref") || "").trim();
+    if (!/^ord_[a-f0-9]{16}$/i.test(ref)) return sendJson(res, 400, { ok: false, error: "invalid_reference" });
+    const order = await sqlGet("SELECT * FROM payment_orders WHERE id = ? AND user_id = ?", [ref, session.user.id]);
+    if (!order) return sendJson(res, 404, { ok: false, error: "order_not_found" });
+    let delivery = null;
+    if (order.status === "paid" && order.fulfilled_at) {
+      if (order.product === "smc_license") {
+        const licence = await sqlGet("SELECT status, expires_on, account_1, account_2 FROM mt5_licenses WHERE order_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 1", [order.id, session.user.id]);
+        delivery = licence ? { kind: "smc_license", status: licence.status, expiresOn: licence.expires_on || null, accountsRequired: !licence.account_1 } : { kind: "smc_license", status: "processing" };
+      } else {
+        const user = await sqlGet("SELECT plan, premium_until FROM users WHERE id = ?", [session.user.id]);
+        delivery = { kind: "premium", active: user?.plan === "premium", expiresAt: user?.premium_until || null };
+      }
+    }
+    let paymentUrl = null;
+    if (["pending", "review"].includes(order.status) && order.checkout_url) {
+      try {
+        const parsed = new URL(order.checkout_url);
+        if (parsed.origin === "https://ikeepay.com") paymentUrl = parsed.href;
+      } catch { /* invalid stored links are not returned */ }
+    }
+    return sendJson(res, 200, {
+      ok: true, ref: order.id, product: order.product, status: order.status,
+      total: Number(order.amount), currency: order.currency, payment_url: paymentUrl,
+      claimedAt: parseMeta(order.meta).clientPaymentClaim?.reportedAt || null,
+      delivery,
+    });
+  }
+
+  async function handlePaymentClaim(req, res) {
+    const session = await deps.currentSession(req);
+    if (!session?.user) return sendJson(res, 401, { ok: false, error: "login_required" });
+    const rate = await rateLimitPaymentClaim(req, session.user.id);
+    if (!rate?.ok) return sendJson(res, 429, { ok: false, error: "payment_claim_rate_limited", retryAfterSeconds: Number(rate?.retryAfterSeconds) || 600 });
+    const body = await deps.readBody(req);
+    const ref = String(body?.ref || "").trim();
+    if (!/^ord_[a-f0-9]{16}$/i.test(ref)) return sendJson(res, 400, { ok: false, error: "invalid_reference" });
+    const now = nowIso();
+    const outcome = await deps.withTransaction(async (tx) => {
+      const order = await tx.get("SELECT * FROM payment_orders WHERE id = ? AND user_id = ?", [ref, session.user.id]);
+      if (!order) return { status: 404, error: "order_not_found" };
+      if (order.provider !== "ikeepay_inline") return { status: 409, error: "claim_not_supported" };
+      if (order.status === "paid") return { status: 200, alreadyPaid: true, orderStatus: "paid" };
+      if (!["pending", "review"].includes(order.status)) return { status: 409, error: "order_not_claimable" };
+      const meta = parseMeta(order.meta);
+      if (meta.clientPaymentClaim?.reportedAt) return { status: 200, alreadyClaimed: true, orderStatus: order.status };
+      meta.clientPaymentClaim = { reportedAt: now };
+      const update = await tx.run(
+        "UPDATE payment_orders SET status = CASE WHEN status = 'pending' THEN 'review' ELSE status END, meta = ?, updated_at = ? WHERE id = ? AND user_id = ? AND status IN ('pending','review') AND meta = ?",
+        [JSON.stringify(meta), now, ref, session.user.id, order.meta || "{}"],
+      );
+      if (!changed(update)) {
+        const latest = await tx.get("SELECT status, meta FROM payment_orders WHERE id = ? AND user_id = ?", [ref, session.user.id]);
+        const latestMeta = parseMeta(latest?.meta);
+        if (latestMeta.clientPaymentClaim?.reportedAt) return { status: 200, alreadyClaimed: true, orderStatus: latest?.status };
+        return { status: 409, error: "order_not_claimable" };
+      }
+      await tx.run("INSERT INTO admin_notifications (id,at,kind,target,detail) VALUES (?,?,?,?,?)", [
+        newId("adn"), now, "payment_claimed", ref,
+        JSON.stringify({ ref, amount: Number(order.amount), currency: order.currency, email: session.user.email || "" }).slice(0, 1000),
+      ]);
+      return { status: 200, alreadyClaimed: false, orderStatus: order.status === "pending" ? "review" : "review" };
+    });
+    if (outcome.status !== 200) return sendJson(res, outcome.status, { ok: false, error: outcome.error });
+    return sendJson(res, 200, { ok: true, alreadyClaimed: Boolean(outcome.alreadyClaimed), alreadyPaid: Boolean(outcome.alreadyPaid), status: outcome.orderStatus });
   }
 
   // Le client renseigne lui-même ses comptes MT5 depuis son compte, après paiement.
@@ -921,6 +1039,16 @@ export function createPaymentRoutes(deps) {
     if (path === "/api/payments/checkout") {
       if (method !== "POST") return notAllowed(), true;
       await handleCheckout(req, res);
+      return true;
+    }
+    if (path === "/api/payments/status") {
+      if (method !== "GET") return notAllowed(), true;
+      await handlePaymentStatus(req, res, url);
+      return true;
+    }
+    if (path === "/api/payments/claim") {
+      if (method !== "POST") return notAllowed(), true;
+      await handlePaymentClaim(req, res);
       return true;
     }
     if (path === "/api/payments/webhook") {

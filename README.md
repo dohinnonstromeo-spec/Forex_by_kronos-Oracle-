@@ -174,3 +174,13 @@ FREE_DAILY_ANALYSES=3
 FREE_DAILY_CHAT=25
 FREE_DAILY_DETECTIONS=8
 ```
+
+## Paiement iKeePay inline
+
+Le mode actuel `PAYMENT_PROVIDER=ikeepay` reste disponible. Le nouveau `PAYMENT_PROVIDER=ikeepay_inline` ouvre iKeePay dans une fenêtre intégrée. Il exige `IKEEPAY_PUBLIC_KEY`; sans elle, le checkout répond « paiement non configuré » et ne crée pas de commande. La clé publique seule est placée dans l'adresse de paiement. Configurez aussi le produit vendu avec un montant entier en XOF dans le catalogue du Command Center (les prix par défaut du Premium sont en EUR).
+
+Dans Render, définissez `PAYMENT_PROVIDER=ikeepay_inline`, `IKEEPAY_PUBLIC_KEY` et un `IKEEPAY_WEBHOOK_TOKEN` aléatoire conservé comme secret. Dans le tableau de bord iKeePay, renseignez le webhook `https://<votre-domaine>/api/payments/webhook?k=<IKEEPAY_WEBHOOK_TOKEN>`. Si iKeePay fournit une signature, définissez aussi `IKEEPAY_WEBHOOK_SECRET` et, au besoin, `IKEEPAY_WEBHOOK_SIGNATURE_HEADER` : quand jeton et signature sont configurés, le serveur vérifie les deux. N'ajoutez aucune de ces valeurs secrètes au dépôt.
+
+Le message `ikeepay-success` de l'iframe sert uniquement à signaler que le client a terminé : il ne livre rien. Il crée une déclaration de paiement en attente de vérification (`review`) et une notification admin. La livraison intervient après un webhook authentifié, avec le montant exact présent en XOF, ou après vérification du paiement dans iKeePay et clic sur « Marquer payée » dans le Command Center. La page `/paiement?ref=...` affiche le statut et l'interroge toutes les six secondes pendant l'attente. Les corps JSON des webhooks iKeePay sont inscrits dans les logs Render avec les champs contenant clé, jeton, signature ou identifiants d'accès masqués.
+
+`verifyTransaction()` est volontairement désactivée : le serveur ne contacte pas d'API de vérification iKeePay tant que son endpoint officiel n'est pas connu.

@@ -437,3 +437,14 @@ h1, h2, h3, p, li, a, summary { overflow-wrap: break-word; }
 /* En-tête de la page Indicateur SMC : texte centré, donc intitulé centré et sans trait isolé. */
 .smc-hero .analysis-kicker { justify-content: center; flex-wrap: wrap; text-align: center; }
 .smc-hero .analysis-kicker::before { display: none; }
+
+.ikeepay-modal-backdrop{position:fixed;inset:0;z-index:10000;display:grid;place-items:center;padding:12px;background:rgba(4,8,16,.82);backdrop-filter:blur(8px)}
+.ikeepay-modal{position:relative;width:min(450px,100%);height:min(85vh,900px);padding:12px;background:var(--surface,#101827);border:1px solid rgba(224,184,92,.35);border-radius:18px;box-shadow:0 24px 90px rgba(0,0,0,.55)}
+.ikeepay-modal h2{margin:2px 48px 10px 4px;font-size:1.05rem;color:var(--text,#f7f3e9)}
+.ikeepay-modal-close{position:absolute;right:10px;top:8px;z-index:1;min-width:38px;min-height:38px;border:1px solid rgba(224,184,92,.35);border-radius:50%;background:#151e2c;color:var(--text,#f7f3e9);font-size:1.25rem;cursor:pointer}
+.ikeepay-modal iframe{display:block;width:100%;height:calc(100% - 48px);border:0;border-radius:12px;background:#fff}
+.ikeepay-tracking{max-width:680px;margin:24px auto;padding:clamp(20px,5vw,36px)}
+.ikeepay-tracking h2{margin-top:0;color:var(--text,#f7f3e9)}
+.ikeepay-tracking p{line-height:1.7;overflow-wrap:anywhere}
+.ikeepay-tracking-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
+.ikeepay-tracking-actions a{display:inline-flex;align-items:center;text-decoration:none}
