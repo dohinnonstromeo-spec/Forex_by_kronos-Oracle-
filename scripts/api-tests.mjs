@@ -74,7 +74,7 @@ before(async () => {
   BASE = `http://127.0.0.1:${PORT}`;
   serverProcess = spawn(process.execPath, ["server.mjs"], {
     cwd: root,
-    env: { ...process.env, PORT: String(PORT), NODE_ENV: "test", SQLITE_DB_PATH: dbPath, MOCK_BROKER_ENABLED: "true", MOCK_MARKET_DATA: "true", MAX_BODY_BYTES: "65536", BROKER_CREDENTIALS_ENCRYPTION_KEY: "api-test-broker-encryption-key-0123456789" },
+    env: { ...process.env, PORT: String(PORT), NODE_ENV: "test", SQLITE_DB_PATH: dbPath, MOCK_BROKER_ENABLED: "true", MOCK_MARKET_DATA: "true", MAX_BODY_BYTES: "65536", BROKER_CREDENTIALS_ENCRYPTION_KEY: "api-test-broker-encryption-key-0123456789", ADMIN_2FA_ENCRYPTION_KEY: "api-test-admin-2fa-encryption-key-0123456789" },
     stdio: ["ignore", "ignore", "inherit"],
   });
   const ready = await Promise.race([
@@ -223,6 +223,55 @@ test("login: correct credentials succeed", async () => {
   const { status, data } = await postJson("/api/login", { email, password: "CorrectPass123!" });
   assert.equal(status, 200);
   assert.equal(data.ok, true);
+});
+
+test("admin console: login creates a scoped session, enforces role permissions, and protects the shell", async () => {
+  resetRateLimits();
+  const email = uniqueEmail("apitest_admin");
+  const password = "CorrectPass123!";
+  await postJson("/api/signup", { name: "Admin Test", email, password });
+  const db = new DatabaseSync(dbPath);
+  db.prepare("UPDATE users SET admin_role = 'support' WHERE email = ?").run(email);
+  db.close();
+
+  const invalid = await postJson("/api/admin/login", { email, password: "wrong" });
+  assert.equal(invalid.status, 401);
+  const malformed = await postJson("/api/admin/login", { email: "bad", password });
+  assert.equal(malformed.status, 400);
+  const denied = await fetch(`${BASE}/api/admin/v2/team`);
+  assert.equal(denied.status, 401);
+
+  const login = await fetch(`${BASE}/api/admin/login`, {
+    method: "POST", headers: { "Content-Type": "application/json", Connection: "close" },
+    body: JSON.stringify({ email, password }),
+  });
+  const loginData = await login.json();
+  const cookie = (login.headers.get("set-cookie") || "").split(";")[0];
+  assert.equal(login.status, 200);
+  assert.equal(loginData.user.role, "support");
+  assert.doesNotMatch(JSON.stringify(loginData), /password|token|secret/i);
+  assert.match(login.headers.get("set-cookie") || "", /HttpOnly/);
+  assert.match(login.headers.get("set-cookie") || "", /SameSite=Strict/);
+  assert.ok(cookie.startsWith("oracle_admin_session="));
+
+  const me = await fetch(`${BASE}/api/admin/v2/me`, { headers: { Cookie: cookie } });
+  assert.equal(me.status, 200);
+  const meData = await me.json();
+  assert.equal(meData.user.role, "support");
+  assert.doesNotMatch(JSON.stringify(meData), /password|token|secret/i);
+  const forbidden = await fetch(`${BASE}/api/admin/v2/team`, { headers: { Cookie: cookie } });
+  assert.equal(forbidden.status, 403);
+  const shellDenied = await fetch(`${BASE}/admin/`, { redirect: "manual" });
+  assert.equal(shellDenied.status, 302);
+  assert.equal(shellDenied.headers.get("location"), "/admin/login");
+  const shellAllowed = await fetch(`${BASE}/admin/`, { headers: { Cookie: cookie }, redirect: "manual" });
+  assert.equal(shellAllowed.status, 200);
+  assert.match(await shellAllowed.text(), /Oracle/);
+
+  const logout = await fetch(`${BASE}/api/admin/logout`, { method: "POST", headers: { Cookie: cookie, Origin: BASE } });
+  assert.equal(logout.status, 200);
+  const afterLogout = await fetch(`${BASE}/api/admin/v2/me`, { headers: { Cookie: cookie } });
+  assert.equal(afterLogout.status, 401);
 });
 
 test("login: wrong password is rejected", async () => {

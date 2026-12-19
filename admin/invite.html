@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Accepter une invitation · Oracle</title>
+  <link rel="stylesheet" href="ui/admin.css">
+  <link rel="stylesheet" href="ui/login.css">
+  <script src="ui/invite.js" defer></script>
+</head>
+<body>
+  <main class="login-shell">
+    <section class="card login-card">
+      <p class="eyebrow">Invitation d’équipe</p>
+      <h1>Créer votre accès</h1>
+      <p class="sub">Choisissez votre nom et un mot de passe d’au moins 12 caractères.</p>
+      <form id="admin-invite-form">
+        <label>Nom<input name="name" autocomplete="name" required minlength="2" maxlength="120"></label>
+        <label>Mot de passe<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256"></label>
+        <label>Confirmer<input name="confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="256"></label>
+        <p id="admin-invite-error" class="banner" role="alert" hidden></p>
+        <button class="btn gold" type="submit">Créer le compte</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

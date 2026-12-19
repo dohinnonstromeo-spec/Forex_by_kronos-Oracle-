@@ -42,12 +42,16 @@ async function main() {
     process.exit(1);
   }
   const table = env.SUPABASE_STATE_TABLE || "oracle_app_state";
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(table)) throw new Error("invalid_backup_table");
   const outDir = env.BACKUP_DIR || join(root, "backups");
   await mkdir(outDir, { recursive: true });
 
   const { Pool } = pg;
   const pool = new Pool({ connectionString: databaseUrl, ssl: { rejectUnauthorized: false } });
   try {
+    await pool.query(`CREATE TABLE IF NOT EXISTS backup_log (
+      id text PRIMARY KEY, at text NOT NULL, size integer NOT NULL DEFAULT 0,
+      status text NOT NULL, kind text NOT NULL, error text)`);
     const { rows } = await pool.query(`SELECT id, payload, updated_at FROM ${table} ORDER BY id`);
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     const file = join(outDir, `backup-${stamp}.json`);
@@ -58,14 +62,22 @@ async function main() {
       documents: rows,
     };
     await writeFile(file, JSON.stringify(dump, null, 2), "utf8");
+    const { stat } = await import("node:fs/promises");
+    const info = await stat(file);
+    await pool.query("INSERT INTO backup_log (id,at,size,status,kind,error) VALUES ($1,$2,$3,'ok','scheduled',NULL)", [`bkp_${stamp}`, dump.createdAt, info.size]);
     console.log(`Sauvegarde écrite: ${file}`);
     console.log(`${rows.length} document(s): ${rows.map((r) => r.id).join(", ") || "(table vide)"}`);
+  } catch {
+    try {
+      await pool.query("INSERT INTO backup_log (id,at,size,status,kind,error) VALUES ($1,$2,0,'failed','scheduled','backup_failed')", [`bkp_fail_${Date.now()}`, new Date().toISOString()]);
+    } catch { /* preserve the sanitized failure state */ }
+    throw new Error("backup_failed");
   } finally {
     await pool.end();
   }
 }
 
 main().catch((error) => {
-  console.error("Échec de la sauvegarde:", error.message);
+  console.error("Échec de la sauvegarde (backup_failed).");
   process.exit(1);
 });

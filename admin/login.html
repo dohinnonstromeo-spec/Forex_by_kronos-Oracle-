@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Connexion administrateur · Oracle</title>
+  <link rel="stylesheet" href="ui/admin.css">
+  <link rel="stylesheet" href="ui/login.css">
+  <script src="ui/login.js" defer></script>
+</head>
+<body>
+  <main class="login-shell">
+    <section class="card login-card">
+      <p class="eyebrow">Espace protégé</p>
+      <h1>Connexion admin</h1>
+      <p class="sub">Accès réservé aux membres de l’équipe autorisés.</p>
+      <form id="admin-login-form">
+        <label>Email<input name="email" type="email" autocomplete="username" required maxlength="254"></label>
+        <label>Mot de passe<input name="password" type="password" autocomplete="current-password" required maxlength="1024"></label>
+        <label id="admin-code-wrap" hidden>Code d’authentification<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>
+        <p id="admin-login-error" class="banner" role="alert" hidden></p>
+        <button class="btn gold" type="submit">Continuer</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

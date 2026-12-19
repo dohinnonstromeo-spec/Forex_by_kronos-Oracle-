@@ -17,9 +17,15 @@ import {
   normalizeAutoAnalysisStyle,
 } from "./strategy-engines.mjs";
 import { createPaymentRoutes, PAYMENT_SCHEMA_STATEMENTS } from "./payments.mjs";
+import { createAdminSecurity } from "./admin/security.mjs";
+import { adminPermissionForPath } from "./admin/permissions.mjs";
+import { hashPassword as hashPasswordCurrent, verifyPassword as verifyPasswordCurrent, passwordNeedsRehash } from "./admin/passwords.mjs";
+import { ensureAuditTable, listAdminAudit as readAdminAudit, logAdminAction as writeAdminAudit } from "./admin-audit.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const env = await loadEnv(join(root, "secret.dev"));
+const ADMIN_TOKEN_DISABLED = env.ADMIN_TOKEN_DISABLED === "1";
+let adminSecurity = null;
 const IS_PRODUCTION = String(env.NODE_ENV || "").toLowerCase() === "production";
 const BROKER_CREDENTIALS_ENCRYPTION_REQUIRED = env.BROKER_CREDENTIALS_ENCRYPTION_REQUIRED === "true" || IS_PRODUCTION;
 const BROKER_CREDENTIALS_ENCRYPTION_KEY = deriveBrokerCredentialKey(env.BROKER_CREDENTIALS_ENCRYPTION_KEY || "");
@@ -523,6 +529,13 @@ async function ensureRelationalTablesImpl() {
   // at which point the endpoint falls back to created_at so pre-existing history
   // never shows up as unread on first use.
   await ensureColumn("users", "notifications_seen_at text");
+  await ensureColumn("users", "admin_role text");
+  await ensureColumn("users", "admin_suspended integer NOT NULL DEFAULT 0");
+  await ensureColumn("users", "admin_totp_secret text");
+  await ensureColumn("users", "admin_totp_pending text");
+  await ensureColumn("users", "admin_totp_enabled integer NOT NULL DEFAULT 0");
+  await ensureColumn("users", "admin_totp_last_counter integer NOT NULL DEFAULT -1");
+  await ensureColumn("users", "admin_backup_hashes text NOT NULL DEFAULT '[]'");
   // Real broker-confirmed profit in the account's own currency (whatever the
   // broker uses -- USD, EUR, ...), set only for broker-backed closes (see
   // tryResolveBrokerBackedOutcome). Needed so a monetary daily-loss cap can sum
@@ -2854,9 +2867,32 @@ const handlePaymentRoute = createPaymentRoutes({
 
 async function handleApi(req, res, url) {
   const mutatingMethods = new Set(["POST", "PUT", "PATCH", "DELETE"]);
-  if (mutatingMethods.has(req.method) && cookieValue(req, "oracle_session") && !isSameOriginRequest(req)) {
+  if (mutatingMethods.has(req.method) && cookieValue(req, "oracle_admin_session") && !req.headers.origin) {
+    return sendJson(res, 403, { ok: false, error: "csrf_origin_required" });
+  }
+  if (mutatingMethods.has(req.method) && (cookieValue(req, "oracle_session") || cookieValue(req, "oracle_admin_session")) && !isSameOriginRequest(req)) {
     return sendJson(res, 403, { ok: false, error: "csrf_origin_invalid" });
   }
+
+  if (url.pathname === "/api/admin/login" || url.pathname === "/api/admin/login/2fa") {
+    if (await adminSecurity.route(req, res, url)) return;
+  }
+  const adminPermission = adminPermissionForPath(url.pathname);
+  if (adminPermission) {
+    const access = await adminSecurity.requirePermission(req, adminPermission);
+    if (!access.ok) {
+      // Preserve the legacy admin API's established 403 response while new v2
+      // endpoints distinguish missing authentication (401) from denied roles (403).
+      const legacyAdminPath = !url.pathname.startsWith("/api/admin/v2/");
+      return sendJson(res, legacyAdminPath && access.status === 401 ? 403 : (access.status || 401), {
+        ok: false, error: legacyAdminPath && access.status === 401 ? "admin_required" : (access.error || "admin_auth_required"),
+      });
+    }
+    if (access.via === "token") {
+      await writeAdminAudit({ run: sqlRun, all: sqlAll }, req, { ...access, via: "token" }, "admin_token_fallback", url.pathname, { method: req.method, role: "super_admin", access: "secours" });
+    }
+  }
+  if (await adminSecurity.route(req, res, url)) return;
 
   if (await handlePaymentRoute(req, res, url)) return;
 
@@ -3038,7 +3074,13 @@ async function handleApi(req, res, url) {
     const admin = await requireAdmin(req);
     if (!admin.ok) return sendJson(res, admin.status, admin);
     const body = await readBody(req);
-    sendJson(res, 200, await grantPremiumAccess(body));
+    const email = String(body?.email || "").trim().toLowerCase().slice(0, 254);
+    const before = email ? await sqlGet("SELECT plan,premium_until,manual_premium FROM users WHERE email = ?", [email]) : null;
+    const result = await grantPremiumAccess(body);
+    const after = email ? await sqlGet("SELECT plan,premium_until,manual_premium FROM users WHERE email = ?", [email]) : null;
+    await writeAdminAudit({ run: sqlRun, all: sqlAll }, req, admin, "grant_premium", email || null,
+      { before: before ? { plan: before.plan, premiumUntil: before.premium_until, manualPremium: Boolean(Number(before.manual_premium)) } : null, after: after ? { plan: after.plan, premiumUntil: after.premium_until, manualPremium: Boolean(Number(after.manual_premium)) } : null });
+    sendJson(res, 200, result);
     return;
   }
 
@@ -3047,7 +3089,13 @@ async function handleApi(req, res, url) {
     const admin = await requireAdmin(req);
     if (!admin.ok) return sendJson(res, admin.status, admin);
     const body = await readBody(req);
-    sendJson(res, 200, await revokePremiumAccess(body));
+    const email = String(body?.email || "").trim().toLowerCase().slice(0, 254);
+    const before = email ? await sqlGet("SELECT plan,premium_until,manual_premium FROM users WHERE email = ?", [email]) : null;
+    const result = await revokePremiumAccess(body);
+    const after = email ? await sqlGet("SELECT plan,premium_until,manual_premium FROM users WHERE email = ?", [email]) : null;
+    await writeAdminAudit({ run: sqlRun, all: sqlAll }, req, admin, "revoke_premium", email || null,
+      { before: before ? { plan: before.plan, premiumUntil: before.premium_until, manualPremium: Boolean(Number(before.manual_premium)) } : null, after: after ? { plan: after.plan, premiumUntil: after.premium_until, manualPremium: Boolean(Number(after.manual_premium)) } : null });
+    sendJson(res, 200, result);
     return;
   }
 
@@ -3062,6 +3110,8 @@ async function handleApi(req, res, url) {
     // controls in the admin UI -- only touch whichever one was actually present in
     // this request, so saving the cap alone can never silently flip pause state.
     let paused = (await getAppSetting("trading_paused", "false")) === "true";
+    const previousPaused = paused;
+    const previousCap = await getTradeDailyOrderCap();
     const hasPausedUpdate = body?.paused !== undefined;
     const hasCapUpdate = body?.dailyOrderCap !== undefined;
     const requestedCap = hasCapUpdate ? Math.round(Number(body.dailyOrderCap)) : null;
@@ -3070,6 +3120,7 @@ async function handleApi(req, res, url) {
     if (hasCapUpdate && (!Number.isFinite(requestedCap) || requestedCap < 1 || requestedCap > 200)) {
       return sendJson(res, 400, { ok: false, error: "invalid_cap" });
     }
+    if (hasPausedUpdate && typeof body.paused !== "boolean") return sendJson(res, 400, { ok: false, error: "invalid_paused" });
     if (hasPausedUpdate) {
       paused = Boolean(body.paused);
       await setAppSetting("trading_paused", paused ? "true" : "false");
@@ -3077,7 +3128,10 @@ async function handleApi(req, res, url) {
     if (hasCapUpdate) {
       await setAppSetting("trade_daily_order_cap", String(requestedCap));
     }
-    sendJson(res, 200, { ok: true, paused, dailyCapPerUser: await getTradeDailyOrderCap() });
+    const dailyCapPerUser = await getTradeDailyOrderCap();
+    await writeAdminAudit({ run: sqlRun, all: sqlAll }, req, admin, "trading_pause_update", null,
+      { before: { paused: previousPaused, dailyOrderCap: previousCap }, after: { paused, dailyOrderCap: dailyCapPerUser } });
+    sendJson(res, 200, { ok: true, paused, dailyCapPerUser });
     return;
   }
 
@@ -9812,6 +9866,9 @@ function rowToUser(row) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     lastLoginAt: row.last_login_at || null,
+    adminRole: row.admin_role || null,
+    adminSuspended: Boolean(Number(row.admin_suspended)),
+    adminTwoFactorEnabled: Boolean(Number(row.admin_totp_enabled)),
   };
 }
 
@@ -10024,6 +10081,10 @@ async function signupUser(body = {}, req = null) {
         if (req) await registerLoginFailure(req, email);
         return { ok: false, error: "Ce compte existe déjà. Connecte-toi avec le bon mot de passe." };
       }
+      if (passwordNeedsRehash(existing.passwordHash)) {
+        existing.passwordHash = hashPassword(password);
+        await persistUserPassword(existing);
+      }
       if (req) await clearLoginAttempts(req, email);
       const session = createSession(existing.id);
       store.sessions = store.sessions.filter((item) => item.userId !== existing.id || new Date(item.expiresAt).getTime() > Date.now());
@@ -10205,6 +10266,10 @@ async function loginUser(body = {}, req = null) {
       if (!user || !verifyPassword(password, user.passwordHash)) {
         if (req) await registerLoginFailure(req, email);
         return { ok: false, error: "Email ou mot de passe incorrect." };
+      }
+      if (passwordNeedsRehash(user.passwordHash)) {
+        user.passwordHash = hashPassword(password);
+        await persistUserPassword(user);
       }
       if (req) await clearLoginAttempts(req, email);
       const session = createSession(user.id);
@@ -10557,21 +10622,36 @@ function formatResetTime(date) {
   }
 }
 
-async function requireAdmin(req) {
+async function requireAdminToken(req) {
   const runtimeEnv = await loadEnv(join(root, "secret.dev"));
   const expectedToken = normalizeAdminToken(runtimeEnv.ADMIN_TOKEN || runtimeEnv.ADMIN_ACCESS_TOKEN || env.ADMIN_TOKEN || env.ADMIN_ACCESS_TOKEN || "");
   const providedToken = normalizeAdminToken(String(req.headers["x-admin-token"] || "")
     || String(req.headers.authorization || "").replace(/^Bearer\s+/i, ""));
-  if (expectedToken && providedToken && timingSafeStringEqual(providedToken, expectedToken)) {
+  if (!ADMIN_TOKEN_DISABLED && expectedToken && providedToken && timingSafeStringEqual(providedToken, expectedToken)) {
     return { ok: true, via: "token" };
   }
+  return { ok: false, status: 401, error: "admin_auth_required" };
+}
+
+async function legacyAdminGuard(req) {
+  const token = await requireAdminToken(req);
+  if (token.ok) return token;
   const session = await currentSession(req);
-  if (session?.user?.role === "admin") return { ok: true, via: "session", user: publicUser(session.user) };
+  if (session?.user?.role === "admin" && !session.user.adminSuspended) return { ok: true, via: "session", user: session.user };
+  return { ok: false, status: 401, error: "admin_auth_required" };
+}
+
+async function requireAdmin(req) {
+  const managed = await adminSecurity?.currentAdminSession(req);
+  if (managed && !managed.user.adminSuspended) return { ok: true, via: "session", user: managed.user };
+  const legacy = await legacyAdminGuard(req);
+  if (legacy.ok) return legacy;
   return {
-    ok: false,
-    status: 403,
+    ok: false, status: 403,
     error: "admin_required",
-    message: expectedToken
+    message: ADMIN_TOKEN_DISABLED
+      ? "Connexion administrateur requise."
+      : env.ADMIN_TOKEN || env.ADMIN_ACCESS_TOKEN
       ? "Accès admin requis. Utilise le token admin ou un compte admin."
       : "Ajoute ADMIN_TOKEN dans secret.dev pour gérer les accès premium manuels.",
   };
@@ -10689,17 +10769,11 @@ function normalizeAdminToken(value = "") {
 }
 
 function hashPassword(password) {
-  const salt = randomBytes(16).toString("hex");
-  const hash = pbkdf2Sync(password, salt, 120000, 32, "sha256").toString("hex");
-  return `pbkdf2_sha256$120000$${salt}$${hash}`;
+  return hashPasswordCurrent(password);
 }
 
 function verifyPassword(password, stored = "") {
-  const [algo, iterations, salt, hash] = String(stored).split("$");
-  if (algo !== "pbkdf2_sha256" || !iterations || !salt || !hash) return false;
-  const computed = pbkdf2Sync(password, salt, Number(iterations), 32, "sha256");
-  const expected = Buffer.from(hash, "hex");
-  return expected.length === computed.length && timingSafeEqual(expected, computed);
+  return verifyPasswordCurrent(password, stored);
 }
 
 function sessionHash(token) {
@@ -10791,6 +10865,28 @@ function normalizeEmail(email) {
 function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
+
+adminSecurity = createAdminSecurity({
+  sqlRun,
+  sqlGet,
+  sqlAll,
+  pgPool,
+  ensureRelationalTables,
+  readBody,
+  sendJson,
+  verifyPassword,
+  hashPassword,
+  passwordNeedsRehash,
+  requireAdminToken,
+  requireLegacyAdmin: legacyAdminGuard,
+  currentSession,
+  sendEmail: sendResendEmail,
+  requestOrigin,
+  env,
+  logAdminAction: (req, admin, action, target, detail) => writeAdminAudit(
+    { run: sqlRun, all: sqlAll }, req, admin, action, target, detail,
+  ),
+});
 
 function cookieValue(req, name) {
   const cookies = String(req.headers.cookie || "").split(";").map((part) => part.trim());
@@ -13174,6 +13270,9 @@ async function serveStatic(res, pathname, req = null) {
     sendJson(res, 404, { error: "not_found" });
     return;
   }
+  if (pathname === "/admin" || pathname === "/admin/") pathname = "/admin/index.html";
+  if (pathname === "/admin/login") pathname = "/admin/login.html";
+  if (pathname === "/admin/invite") pathname = "/admin/invite.html";
   const aliases = {
     "/analyse": "/analyse.html",
     "/analyse-ia": "/analyse.html",
@@ -13191,7 +13290,6 @@ async function serveStatic(res, pathname, req = null) {
     "/premium-admin": "/premium-admin.html",
     "/admin-premium": "/premium-admin.html",
     "/admin-health": "/admin-health.html",
-    "/admin": "/premium-admin.html",
     "/admin-contenu": "/admin-contenu.html",
     "/admin-licences": "/admin-licences.html",
     "/indicateur-smc": "/indicateur-smc.html",
@@ -13203,6 +13301,10 @@ async function serveStatic(res, pathname, req = null) {
     "/risques": "/legal.html",
   };
   pathname = aliases[pathname] || pathname;
+  if (pathname === "/admin/index.html") {
+    const adminSession = req ? await adminSecurity.currentAdminSession(req) : null;
+    if (!adminSession) return sendRedirect(res, "/admin/login");
+  }
   // Server-side auth gate: dashboard.html/login.html/signup.html used to be plain
   // static files with zero session awareness, so an unauthenticated visitor briefly
   // saw the full member dashboard shell before client-side JS redirected them away,

@@ -1,0 +1,297 @@
+(function () {
+"use strict";
+const CUR = "XOF";
+const demo = location.protocol === "file:" || /[?&]demo=1/.test(location.search);
+const state = { name: "Directeur", demo };
+
+const h = (t, p = {}, ...k) => {
+  const e = document.createElement(t);
+  for (const [a, v] of Object.entries(p)) {
+    if (a === "class") e.className = v;
+    else if (a.startsWith("on")) e.addEventListener(a.slice(2), v);
+    else e.setAttribute(a, v);
+  }
+  for (const c of k.flat()) e.append(c && c.nodeType ? c : document.createTextNode(c ?? ""));
+  return e;
+};
+const $ = (s) => document.querySelector(s);
+const fmt = (d) => (d ? new Date(d).toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" }) : "—");
+const money = (n) => new Intl.NumberFormat("fr-FR", { style: "currency", currency: CUR, maximumFractionDigits: 0 }).format(Number(n) || 0);
+const num = (n) => new Intl.NumberFormat("fr-FR").format(Number(n) || 0);
+
+/* ---------- Données de démonstration (mode démo uniquement) ---------- */
+const ago = (m) => new Date(Date.now() - m * 60000).toISOString();
+const DEMO = {
+  "/api/admin/v2/overview": {
+    members: { total: 1284, new7d: 47 }, premium: 312, revenue30d: 1840000, ordersToday: 9,
+    robot: { paused: false },
+    services: [{ name: "Base de données", status: "ok" }, { name: "Broker (MetaApi)", status: "warn" }, { name: "Paiements", status: "ok" }, { name: "Emails", status: "ok" }],
+    series: { signups: [12, 18, 15, 22, 30, 27, 35, 31, 40, 38, 44, 41, 52, 47], revenue: [90, 120, 80, 150, 200, 170, 240, 190, 260, 230, 300, 280, 350, 330] },
+    activity: [
+      { at: ago(8), actor: "directeur@oracle", action: "Premium accordé", target: "ama@mail.com" },
+      { at: ago(55), actor: "système", action: "Paiement confirmé", target: "Commande #4821" },
+      { at: ago(190), actor: "directeur@oracle", action: "Thème activé", target: "Nuit dorée" },
+    ],
+  },
+  "/api/admin/members": { users: [
+    { name: "Ama Koffi", email: "ama@mail.com", plan: "premium", role: "user", premiumUntil: ago(-43200), lastLoginAt: ago(30) },
+    { name: "Jean Dossou", email: "jean@mail.com", plan: "free", role: "user", premiumUntil: null, lastLoginAt: ago(2000) },
+    { name: "Sarah Mensah", email: "sarah@mail.com", plan: "premium", role: "user", premiumUntil: ago(-12000), lastLoginAt: ago(600) },
+  ] },
+  "/api/admin/audit": { entries: [
+    { at: ago(8), actor: "directeur@oracle", action: "grant_premium", target: "ama@mail.com", ip: "41.x.x.x" },
+    { at: ago(190), actor: "directeur@oracle", action: "theme_activate", target: "Nuit dorée", ip: "41.x.x.x" },
+  ] },
+  "/api/admin/v2/catalog": {
+    products: [
+      { id: "premium_monthly", label: "Premium mensuel", description: "Accès complet aux analyses", kind: "premium_days", days: 30, amount: 9900, currency: "XOF", active: true },
+      { id: "smc_license", label: "Advanced SMC Suite — licence 2 comptes MT5", description: "", kind: "mt5_license", days: 0, amount: 19900, currency: "XOF", active: true },
+    ],
+    promos: [
+      { id: "p1", code: "NOEL26", mode: "code", type: "percent", value: 20, products: ["smc_license"], startsAt: ago(1000), endsAt: ago(-20000), maxUses: 100, used: 14, active: true, banner: "Offre de Noël : -20 % sur la licence SMC" },
+    ],
+  },
+};
+
+async function api(path, body) {
+  if (state.demo) return body !== undefined ? { ok: true, demo: true } : DEMO[path] || {};
+  const o = { credentials: "same-origin", headers: { "content-type": "application/json" } };
+  if (body !== undefined) { o.method = "POST"; o.body = JSON.stringify(body); }
+  const r = await fetch(path, o);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.ok === false) throw new Error(j.message || j.error || "Erreur " + r.status);
+  return j;
+}
+
+/* ---------- Composants ---------- */
+const toast = (m, bad) => { const t = h("div", { class: "toast" + (bad ? " bad" : "") }, m); document.body.append(t); setTimeout(() => t.remove(), 3600); };
+const card = (title, ...k) => h("section", { class: "card" }, title ? h("h2", {}, title) : "", ...k);
+const stat = (l, v, s, tone = "") => h("div", { class: "stat" }, h("span", {}, l), h("b", { class: tone }, v), h("em", {}, s || ""));
+const table = (cols, rows) => h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, cols.map((c) => h("th", {}, c)))), h("tbody", {}, rows.length ? rows : h("tr", {}, h("td", { colspan: cols.length }, "Aucune donnée")))));
+const td = (v) => h("td", {}, v ?? "—");
+const skeletons = (m) => m.append(h("div", { class: "stats" }, [1, 2, 3, 4].map(() => h("div", { class: "skel" }))));
+const svg = (w, hh, inner) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 " + w + " " + hh); s.setAttribute("class", "chart"); s.setAttribute("preserveAspectRatio", "none"); s.innerHTML = inner; return s; };
+function line(v) {
+  v = v.map(Number); const w = 360, hh = 110, mx = Math.max(...v, 1), st = w / (v.length - 1 || 1);
+  const p = v.map((n, i) => (i ? "L" : "M") + (i * st).toFixed(1) + " " + (hh - 8 - (n / mx) * (hh - 24)).toFixed(1)).join("");
+  return svg(w, hh, '<defs><linearGradient id="lg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--gold)" stop-opacity=".35"/><stop offset="1" stop-color="var(--gold)" stop-opacity="0"/></linearGradient></defs><path d="' + p + "L" + w + " " + hh + "L0 " + hh + 'Z" fill="url(#lg)"/><path d="' + p + '" fill="none" stroke="var(--gold)" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>');
+}
+function bars(v) {
+  v = v.map(Number); const w = 360, hh = 110, mx = Math.max(...v, 1), bw = w / v.length;
+  return svg(w, hh, v.map((n, i) => { const b = Math.max(2, (n / mx) * (hh - 16)); return '<rect x="' + (i * bw + bw * 0.18).toFixed(1) + '" y="' + (hh - b).toFixed(1) + '" width="' + (bw * 0.64).toFixed(1) + '" height="' + b.toFixed(1) + '" rx="3" fill="var(--gold)" opacity="' + (0.35 + 0.65 * n / mx).toFixed(2) + '"/>'; }).join(""));
+}
+function modal(content) {
+  const layer = $("#layer"); layer.replaceChildren();
+  const close = () => layer.replaceChildren();
+  const veil = h("div", { class: "veil", onclick: (e) => e.target === veil && close() }, h("div", { class: "modal", role: "dialog" }, content));
+  layer.append(veil); return close;
+}
+function confirmBox(title, text, label, onOk) {
+  const close = modal([h("h2", {}, title), h("p", { class: "sub" }, text), h("div", { class: "row", style: "margin-top:18px" },
+    h("button", { class: "btn danger", onclick: async () => { close(); try { await onOk(); } catch (e) { toast(e.message, true); } } }, label),
+    h("button", { class: "btn", onclick: () => close() }, "Annuler"))]);
+}
+const act = async (path, body, okMsg) => { const r = await api(path, body); toast(r.demo ? "Démo : action simulée" : okMsg); };
+const field = (label, input) => h("label", { style: "display:block;margin-bottom:12px" }, h("span", { class: "sub", style: "display:block;font-size:12px" }, label), input);
+const sel = (opts, val, multi) => {
+  const s = h("select", { style: "width:100%;background:var(--s1);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:10px 14px;font:inherit" }, opts.map(([v, l]) => h("option", { value: v }, l)));
+  if (multi) { s.multiple = true; s.size = Math.min(Math.max(opts.length, 2), 4); [...s.options].forEach((o) => (o.selected = (val || []).includes(o.value))); } else s.value = val;
+  return s;
+};
+const localDate = (d) => (d ? new Date(new Date(d).getTime() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "");
+const isoDate = (v) => (v ? new Date(v).toISOString() : null);
+
+/* ---------- Vues ---------- */
+async function dashboard(m) {
+  skeletons(m);
+  const d = await api("/api/admin/v2/overview"); m.replaceChildren();
+  const hr = new Date().getHours();
+  m.append(h("div", { class: "hero" }, h("p", { class: "eyebrow" }, new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })),
+    h("h1", {}, (hr < 18 ? "Bonjour" : "Bonsoir") + ", " + state.name), h("p", { class: "sub" }, "Voici l'état de votre maison.")));
+  m.append(h("div", { class: "stats" },
+    stat("Membres", num(d.members.total), "+" + d.members.new7d + " cette semaine"),
+    stat("Abonnés premium", num(d.premium), "actifs"),
+    stat("Revenus · 30 jours", money(d.revenue30d), "commandes payées"),
+    stat("Ordres aujourd'hui", num(d.ordersToday), "confirmés"),
+    stat("Robot", d.robot.paused ? "En pause" : "Actif", "exécution des ordres", d.robot.paused ? "bad" : "ok")));
+  m.append(h("div", { class: "grid2" }, card("Inscriptions · 14 jours", line(d.series.signups)), card("Revenus · 14 jours", bars(d.series.revenue))));
+  m.append(h("div", { class: "grid2" },
+    card("État des services", h("ul", { class: "list" }, d.services.map((s) => h("li", {}, h("span", { class: "pulse " + s.status }), s.name, h("span", { class: "t" }, s.status === "ok" ? "Opérationnel" : s.status === "warn" ? "À surveiller" : "Incident"))))),
+    card("Activité récente", h("ul", { class: "list" }, d.activity.map((a) => h("li", {}, h("span", { class: "pulse ok" }), h("span", {}, a.action + " · " + a.target), h("span", { class: "t" }, fmt(a.at))))))));
+  m.append(card("Actions rapides", h("div", { class: "row" },
+    h("button", { class: "btn danger", onclick: () => confirmBox("Pause d'urgence", "Toute nouvelle exécution d'ordre sera bloquée immédiatement.", "Mettre en pause", () => act("/api/admin/trading-pause", { paused: true }, "Exécution en pause")) }, "Pause d'urgence"),
+    h("button", { class: "btn gold", onclick: () => (location.hash = "members") }, "Gérer un membre"),
+    h("button", { class: "btn", onclick: () => (location.hash = "catalog") }, "Prix & promotions"),
+    h("button", { class: "btn", onclick: () => (location.hash = "themes") }, "Changer de thème"))));
+}
+
+async function members(m) {
+  skeletons(m);
+  const { users } = await api("/api/admin/members"); m.replaceChildren();
+  m.append(h("div", { class: "hero" }, h("p", { class: "eyebrow" }, "Pilotage"), h("h1", {}, "Membres"), h("p", { class: "sub" }, num(users.length) + " membres")));
+  const q = h("input", { type: "search", placeholder: "Rechercher un nom ou un email…", style: "width:100%;max-width:380px;margin-bottom:14px" });
+  const box = h("div");
+  const open = (u) => {
+    const layer = $("#layer"); const close = () => layer.replaceChildren();
+    const days = h("input", { type: "number", min: "1", max: "730", value: "30", style: "width:90px" });
+    layer.replaceChildren(h("div", { class: "veil", onclick: (e) => e.target.classList.contains("veil") && close() }, h("div", { class: "drawer" },
+      h("p", { class: "eyebrow" }, "Fiche membre"), h("h2", {}, u.name || u.email),
+      ...[["Email", u.email], ["Plan", u.plan], ["Rôle", u.role], ["Premium jusqu'au", fmt(u.premiumUntil)], ["Dernière connexion", fmt(u.lastLoginAt)]].map(([k, v]) => h("div", { class: "kv" }, h("span", {}, k), h("b", {}, v || "—"))),
+      h("div", { class: "row", style: "margin-top:20px" }, days,
+        h("button", { class: "btn gold", onclick: async () => { try { await act("/api/admin/grant-premium", { email: u.email, days: Number(days.value) }, "Premium accordé"); close(); } catch (e) { toast(e.message, true); } } }, "Accorder premium"),
+        h("button", { class: "btn danger", onclick: () => confirmBox("Retirer le premium", u.email, "Retirer", () => act("/api/admin/revoke-premium", { email: u.email }, "Premium retiré")) }, "Retirer")),
+      h("div", { class: "row", style: "margin-top:20px" }, h("button", { class: "btn", onclick: close }, "Fermer")))));
+  };
+  const draw = () => {
+    const t = q.value.toLowerCase();
+    box.replaceChildren(card("", table(["Membre", "Email", "Plan", "Premium jusqu'au", "Dernière connexion"],
+      users.filter((u) => ((u.email || "") + (u.name || "")).toLowerCase().includes(t)).map((u) =>
+        h("tr", { class: "click", onclick: () => open(u) }, td(u.name), td(u.email), h("td", {}, h("span", { class: "badge" + (u.plan === "premium" ? " gold" : "") }, u.plan || "free")), td(fmt(u.premiumUntil)), td(fmt(u.lastLoginAt)))))));
+  };
+  q.addEventListener("input", draw); draw(); m.append(q, box);
+}
+
+/* ---------- Catalogue & Promotions ---------- */
+const KINDS = { premium_days: "Abonnement premium", mt5_license: "Licence MT5", manual: "Livraison manuelle" };
+
+function productForm(p, reload) {
+  const f = {
+    label: h("input", { value: p.label || "" }), description: h("input", { value: p.description || "" }),
+    kind: sel(Object.entries(KINDS), p.kind || "manual"), days: h("input", { type: "number", min: "0", value: p.days ?? 30 }),
+    amount: h("input", { type: "number", min: "1", value: p.amount ?? "" }), currency: h("input", { value: p.currency || "XOF", maxlength: "3" }),
+    active: sel([["1", "Actif (en vente)"], ["0", "Masqué"]], p.active === false ? "0" : "1"),
+  };
+  const close = modal([h("h2", {}, p.id ? "Modifier le service" : "Nouveau service"),
+    field("Nom", f.label), field("Description", f.description), field("Type de livraison", f.kind), field("Durée en jours (abonnement)", f.days),
+    field("Prix", f.amount), field("Devise (3 lettres)", f.currency), field("Statut", f.active),
+    h("div", { class: "row" },
+      h("button", { class: "btn gold", onclick: async () => { try {
+        await act("/api/admin/v2/catalog/product", { id: p.id || null, label: f.label.value.trim(), description: f.description.value.trim(), kind: f.kind.value, days: Number(f.days.value), amount: Number(f.amount.value), currency: f.currency.value.trim().toUpperCase(), active: f.active.value === "1" }, "Service enregistré");
+        close(); reload(); } catch (e) { toast(e.message, true); } } }, "Enregistrer"),
+      h("button", { class: "btn", onclick: () => close() }, "Annuler"))]);
+}
+
+function promoForm(p, products, reload) {
+  const f = {
+    code: h("input", { value: p.code || "", placeholder: "NOEL26" }), mode: sel([["code", "Sur saisie d'un code"], ["auto", "Automatique (sans code)"]], p.mode || "code"),
+    type: sel([["percent", "Pourcentage (%)"], ["fixed", "Montant fixe"]], p.type || "percent"), value: h("input", { type: "number", min: "1", value: p.value ?? "" }),
+    products: sel(products.map((x) => [x.id, x.label]), p.products || [], true),
+    startsAt: h("input", { type: "datetime-local", value: localDate(p.startsAt) }), endsAt: h("input", { type: "datetime-local", value: localDate(p.endsAt) }),
+    maxUses: h("input", { type: "number", min: "0", value: p.maxUses ?? 0 }), banner: h("input", { value: p.banner || "", placeholder: "Texte d'annonce affiché sur le site (optionnel)" }),
+    active: sel([["1", "Active"], ["0", "En pause"]], p.active === false ? "0" : "1"),
+  };
+  const close = modal([h("h2", {}, p.id ? "Modifier la promotion" : "Nouvelle promotion"),
+    field("Code", f.code), field("Déclenchement", f.mode), field("Type de remise", f.type), field("Valeur", f.value),
+    field("Services concernés (aucun = tous)", f.products), field("Début", f.startsAt), field("Fin", f.endsAt),
+    field("Utilisations maximum (0 = illimité)", f.maxUses), field("Annonce sur le site", f.banner), field("Statut", f.active),
+    h("div", { class: "row" },
+      h("button", { class: "btn gold", onclick: async () => { try {
+        await act("/api/admin/v2/catalog/promo", { id: p.id || null, code: f.code.value.trim().toUpperCase(), mode: f.mode.value, type: f.type.value, value: Number(f.value.value), products: [...f.products.selectedOptions].map((o) => o.value), startsAt: isoDate(f.startsAt.value), endsAt: isoDate(f.endsAt.value), maxUses: Number(f.maxUses.value), banner: f.banner.value.trim(), active: f.active.value === "1" }, "Promotion enregistrée");
+        close(); reload(); } catch (e) { toast(e.message, true); } } }, "Enregistrer"),
+      h("button", { class: "btn", onclick: () => close() }, "Annuler"))]);
+}
+
+async function catalog(m) {
+  skeletons(m);
+  const d = await api("/api/admin/v2/catalog"); m.replaceChildren();
+  const reload = () => { m.replaceChildren(); catalog(m); };
+  const now = Date.now();
+  const promoState = (p) => (!p.active ? ["En pause", ""] : p.endsAt && new Date(p.endsAt) < now ? ["Terminée", ""] : p.startsAt && new Date(p.startsAt) > now ? ["Programmée", "soon"] : ["En cours", "gold"]);
+  const off = (p) => (p.type === "percent" ? "-" + p.value + " %" : "-" + num(p.value));
+  m.append(h("div", { class: "hero" }, h("p", { class: "eyebrow" }, "Pilotage"), h("h1", {}, "Catalogue & Promotions"),
+    h("p", { class: "sub" }, "Vos services, leurs prix et vos offres. Le prix final est toujours calculé par le serveur.")));
+  m.append(card("Services en vente",
+    h("div", { class: "row", style: "margin-bottom:12px" }, h("button", { class: "btn gold", onclick: () => productForm({}, reload) }, "+ Nouveau service")),
+    table(["Service", "Livraison", "Prix", "Statut"], d.products.map((p) => h("tr", { class: "click", onclick: () => productForm(p, reload) },
+      td(p.label), td(KINDS[p.kind] || p.kind), td(num(p.amount) + " " + p.currency),
+      h("td", {}, h("span", { class: "badge" + (p.active ? " gold" : "") }, p.active ? "En vente" : "Masqué")))))));
+  m.append(card("Promotions",
+    h("div", { class: "row", style: "margin-bottom:12px" }, h("button", { class: "btn gold", onclick: () => promoForm({}, d.products, reload) }, "+ Nouvelle promotion")),
+    table(["Code", "Remise", "Période", "Utilisations", "État"], d.promos.map((p) => { const [lab, cls] = promoState(p);
+      return h("tr", { class: "click", onclick: () => promoForm(p, d.products, reload) },
+        td(p.mode === "auto" ? "Automatique" : p.code), td(off(p)), td(fmt(p.startsAt) + " → " + fmt(p.endsAt)),
+        td(num(p.used) + (p.maxUses ? " / " + num(p.maxUses) : "")), h("td", {}, h("span", { class: "badge " + cls }, lab))); }))));
+}
+
+async function audit(m) {
+  const { entries } = await api("/api/admin/audit");
+  m.append(h("div", { class: "hero" }, h("p", { class: "eyebrow" }, "Système"), h("h1", {}, "Journal d'audit")),
+    card("", table(["Date", "Admin", "Action", "Cible", "IP"], entries.map((e) => h("tr", {}, td(fmt(e.at)), td(e.actor), td(e.action), td(e.target), td(e.ip))))));
+}
+
+const THEMES = {
+  "Nuit dorée": { "--bg": "#0a0907", "--s1": "#110f0b", "--s2": "#181510", "--s3": "#211d15", "--line": "rgba(216,183,101,.14)", "--txt": "#f3ede0", "--mut": "#9c927c", "--gold": "#d8b765", "--gold2": "#f1dc9f", "--tb": "rgba(10,9,7,.82)" },
+  "Clair palace": { "--bg": "#f6f1e6", "--s1": "#fffdf8", "--s2": "#f3ecdc", "--s3": "#ebe2cd", "--line": "rgba(120,92,20,.2)", "--txt": "#241d0e", "--mut": "#7a6e55", "--gold": "#9a7416", "--gold2": "#7a5a0c", "--tb": "rgba(246,241,230,.85)" },
+  "Émeraude": { "--bg": "#06100d", "--s1": "#0a1914", "--s2": "#10231c", "--s3": "#163027", "--line": "rgba(95,207,170,.16)", "--txt": "#e9f5ef", "--mut": "#86a396", "--gold": "#5fcf9a", "--gold2": "#a8ecd0", "--tb": "rgba(6,16,13,.82)" },
+};
+const applyTheme = (n) => { for (const [k, v] of Object.entries(THEMES[n] || THEMES["Nuit dorée"])) document.documentElement.style.setProperty(k, v); try { localStorage.setItem("cc-theme", n); } catch (e) {} };
+function themes(m) {
+  let cur = "Nuit dorée"; try { cur = localStorage.getItem("cc-theme") || cur; } catch (e) {}
+  m.append(h("div", { class: "hero" }, h("p", { class: "eyebrow" }, "Site"), h("h1", {}, "Thèmes & apparence"),
+    h("p", { class: "sub" }, "Aperçu en direct sur cet espace.")),
+    h("div", { class: "themes" }, Object.entries(THEMES).map(([n, v]) => h("div", { class: "card theme" + (n === cur ? " on" : ""), onclick: () => { applyTheme(n); toast("Thème « " + n + " » appliqué"); render(); } },
+      h("div", { class: "sw" }, ["--bg", "--s2", "--gold", "--txt"].map((k) => h("i", { style: "background:" + v[k] }))), h("b", {}, n), h("p", { class: "sub" }, n === cur ? "Thème actif" : "Cliquer pour prévisualiser")))));
+}
+
+const soon = (eyebrow, title, items) => (m) => m.append(h("div", { class: "hero" }, h("p", { class: "eyebrow" }, eyebrow), h("h1", {}, title)),
+  card("Ce module sera connecté ici", h("ul", { class: "list" }, items.map((i) => h("li", {}, h("span", { class: "pulse warn" }), i, h("span", { class: "t" }, h("span", { class: "badge soon" }, "À connecter")))))));
+
+const VIEWS = {
+  dashboard: ["Tableau de bord", "Pilotage", "◆", dashboard],
+  members: ["Membres", "Pilotage", "◈", members],
+  catalog: ["Catalogue & Promos", "Pilotage", "◇", catalog],
+  finance: ["Finance", "Pilotage", "◉", soon("Pilotage", "Finance", ["Commandes et paiements", "Revenus par période", "Remboursements"])],
+  robot: ["Trading & Robot", "Exploitation", "▲", soon("Exploitation", "Trading & Robot", ["Pause d'urgence et plafonds", "Approbation auto-trade", "Ordres à statut incertain"])],
+  licences: ["Licences MT5", "Exploitation", "◎", soon("Exploitation", "Licences MT5", ["Création et livraison", "Expiration et comptes liés"])],
+  content: ["Contenu", "Site", "✎", soon("Site", "Contenu du site", ["Tous les textes avec aperçu", "Historique et restauration"])],
+  media: ["Médias", "Site", "▣", soon("Site", "Médias", ["Bibliothèque de photos", "Image par emplacement du site"])],
+  themes: ["Thèmes", "Site", "◐", themes],
+  audit: ["Journal d'audit", "Système", "☰", audit],
+  settings: ["Sécurité & équipe", "Système", "✦", soon("Système", "Sécurité & équipe", ["Rôles et permissions", "2FA et sessions", "Sauvegardes"])],
+};
+
+/* ---------- Modules additionnels (Contenu, Médias, Thèmes du site, Finance, Licences, Robot, Sécurité) ---------- */
+if (window.CC_MODULES) Object.assign(VIEWS, window.CC_MODULES({ h, $, fmt, money, num, api, toast, card, table, td, modal, confirmBox, act, field, sel, skeletons, state, render: () => render(), applyTheme, THEMES }));
+
+/* ---------- Coque : menu, barre du haut, palette, routeur ---------- */
+function shell() {
+  const side = $("#side"); side.replaceChildren(h("div", { class: "brand" }, "ORACLE", h("small", {}, "COMMAND CENTER")));
+  let g = "";
+  for (const [k, [t, grp, i]] of Object.entries(VIEWS)) {
+    if (grp !== g) { g = grp; side.append(h("div", { class: "grp" }, grp)); }
+    side.append(h("a", { href: "#" + k, "data-k": k, onclick: () => side.classList.remove("open") }, h("i", {}, i), t));
+  }
+  $("#top").replaceChildren(
+    h("button", { class: "ico menu", "aria-label": "Menu", onclick: () => side.classList.toggle("open") }, "☰"),
+    h("button", { class: "search", onclick: palette }, "⌕", h("span", {}, "Rechercher ou naviguer…"), h("kbd", {}, "Ctrl K")),
+    h("div", { class: "sp" }),
+    h("button", { class: "ico", "aria-label": "Notifications", onclick: () => toast("Aucune nouvelle alerte") }, "🔔", h("span", { class: "dot" })),
+    h("div", { class: "avatar", title: state.name }, state.name[0]));
+}
+function palette() {
+  const items = Object.entries(VIEWS).map(([k, v]) => ({ label: v[0], sub: v[1], go: () => (location.hash = k) }));
+  const inp = h("input", { placeholder: "Aller à…" }); const list = h("div", { class: "pal" });
+  let close;
+  const draw = () => { const t = inp.value.toLowerCase(); const f = items.filter((i) => i.label.toLowerCase().includes(t));
+    list.replaceChildren(...f.map((i, n) => h("button", { class: n ? "" : "sel", onclick: () => { close(); i.go(); } }, i.label, h("span", { style: "margin-left:auto;color:var(--mut)" }, i.sub))));
+    list._f = f; };
+  inp.addEventListener("input", draw);
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter" && list._f[0]) { close(); list._f[0].go(); } });
+  close = modal([inp, list]); draw(); setTimeout(() => inp.focus(), 30);
+}
+async function render() {
+  const k = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : "dashboard";
+  document.querySelectorAll("#side a").forEach((a) => a.classList.toggle("on", a.dataset.k === k));
+  const m = $("#main"); m.replaceChildren();
+  if (state.demo) m.append(h("div", { class: "banner" }, "Mode démo : données fictives, aucune action réelle."));
+  try { await VIEWS[k][3](m); } catch (e) { toast(e.message, true); }
+  window.scrollTo(0, 0);
+}
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); palette(); }
+  if (e.key === "Escape") $("#layer").replaceChildren();
+});
+window.addEventListener("hashchange", render);
+try { applyTheme(localStorage.getItem("cc-theme") || "Nuit dorée"); } catch (e) { applyTheme("Nuit dorée"); }
+shell(); render();
+})();
