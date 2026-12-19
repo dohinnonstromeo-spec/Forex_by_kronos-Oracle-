@@ -2,7 +2,7 @@
 "use strict";
 const CUR = "XOF";
 const demo = location.protocol === "file:" || /[?&]demo=1/.test(location.search);
-const state = { name: "Directeur", demo };
+const state = { name: "Directeur", role: demo ? "super_admin" : null, demo };
 
 const h = (t, p = {}, ...k) => {
   const e = document.createElement(t);
@@ -105,24 +105,33 @@ const isoDate = (v) => (v ? new Date(v).toISOString() : null);
 async function dashboard(m) {
   skeletons(m);
   const d = await api("/api/admin/v2/overview"); m.replaceChildren();
+  const role = state.role || "lecture_seule";
+  const full = ["super_admin", "admin"].includes(role);
+  const canMembers = full || role === "support";
+  const canFinance = full || role === "finance";
   const hr = new Date().getHours();
   m.append(h("div", { class: "hero" }, h("p", { class: "eyebrow" }, new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })),
     h("h1", {}, (hr < 18 ? "Bonjour" : "Bonsoir") + ", " + state.name), h("p", { class: "sub" }, "Voici l'état de votre maison.")));
-  m.append(h("div", { class: "stats" },
-    stat("Membres", num(d.members.total), "+" + d.members.new7d + " cette semaine"),
-    stat("Abonnés premium", num(d.premium), "actifs"),
-    stat("Revenus · 30 jours", money(d.revenue30d), "commandes payées"),
-    stat("Ordres aujourd'hui", num(d.ordersToday), "confirmés"),
-    stat("Robot", d.robot.paused ? "En pause" : "Actif", "exécution des ordres", d.robot.paused ? "bad" : "ok")));
-  m.append(h("div", { class: "grid2" }, card("Inscriptions · 14 jours", line(d.series.signups)), card("Revenus · 14 jours", bars(d.series.revenue))));
-  m.append(h("div", { class: "grid2" },
-    card("État des services", h("ul", { class: "list" }, d.services.map((s) => h("li", {}, h("span", { class: "pulse " + s.status }), s.name, h("span", { class: "t" }, s.status === "ok" ? "Opérationnel" : s.status === "warn" ? "À surveiller" : "Incident"))))),
-    card("Activité récente", h("ul", { class: "list" }, d.activity.map((a) => h("li", {}, h("span", { class: "pulse ok" }), h("span", {}, a.action + " · " + a.target), h("span", { class: "t" }, fmt(a.at))))))));
-  m.append(card("Actions rapides", h("div", { class: "row" },
-    h("button", { class: "btn danger", onclick: () => confirmBox("Pause d'urgence", "Toute nouvelle exécution d'ordre sera bloquée immédiatement.", "Mettre en pause", () => act("/api/admin/trading-pause", { paused: true }, "Exécution en pause")) }, "Pause d'urgence"),
-    h("button", { class: "btn gold", onclick: () => (location.hash = "members") }, "Gérer un membre"),
-    h("button", { class: "btn", onclick: () => (location.hash = "catalog") }, "Prix & promotions"),
-    h("button", { class: "btn", onclick: () => (location.hash = "themes") }, "Changer de thème"))));
+  const stats = [];
+  if (canMembers) stats.push(stat("Membres", num(d.members.total), "+" + d.members.new7d + " cette semaine"), stat("Abonnés premium", num(d.premium), "actifs"));
+  if (canFinance) stats.push(stat("Revenus · 30 jours", money(d.revenue30d), "commandes payées"), stat("Ordres aujourd'hui", num(d.ordersToday), "confirmés"));
+  if (full) stats.push(stat("Robot", d.robot.paused ? "En pause" : "Actif", "exécution des ordres", d.robot.paused ? "bad" : "ok"));
+  if (stats.length) m.append(h("div", { class: "stats" }, ...stats));
+  const charts = [];
+  if (canMembers && d.series.signups.length) charts.push(card("Inscriptions · 14 jours", line(d.series.signups)));
+  if (canFinance && d.series.revenue.length) charts.push(card("Revenus · 14 jours", bars(d.series.revenue)));
+  if (charts.length) m.append(h("div", { class: "grid2" }, ...charts));
+  const panels = [];
+  if (d.services.length) panels.push(card("État des services", h("ul", { class: "list" }, d.services.map((s) => h("li", {}, h("span", { class: "pulse " + s.status }), s.name, h("span", { class: "t" }, s.status === "ok" ? "Opérationnel" : s.status === "warn" ? "À surveiller" : "Incident"))))));
+  if (d.activity.length) panels.push(card("Activité récente", h("ul", { class: "list" }, d.activity.map((a) => h("li", {}, h("span", { class: "pulse ok" }), h("span", {}, a.action + " · " + a.target), h("span", { class: "t" }, fmt(a.at)))))));
+  if (panels.length) m.append(h("div", { class: "grid2" }, ...panels));
+  const actions = [];
+  if (full) actions.push(h("button", { class: "btn danger", onclick: () => confirmBox("Pause d'urgence", "Toute nouvelle exécution d'ordre sera bloquée immédiatement.", "Mettre en pause", () => act("/api/admin/trading-pause", { paused: true }, "Exécution en pause")) }, "Pause d'urgence"));
+  if (canMembers) actions.push(h("button", { class: "btn gold", onclick: () => (location.hash = "members") }, "Gérer un membre"));
+  if (canFinance) actions.push(h("button", { class: "btn", onclick: () => (location.hash = "catalog") }, "Prix & promotions"));
+  if (["super_admin", "admin", "contenu"].includes(role)) actions.push(h("button", { class: "btn", onclick: () => (location.hash = "themes") }, "Changer de thème"));
+  if (actions.length) m.append(card("Actions rapides", h("div", { class: "row" }, ...actions)));
+  if (!full && !canMembers && !canFinance) m.append(card("Accès limité", h("p", { class: "sub" }, "Votre tableau de bord est réduit à vos modules autorisés. Utilisez le menu pour continuer.")));
 }
 
 async function members(m) {
@@ -250,6 +259,19 @@ const VIEWS = {
   settings: ["Sécurité & équipe", "Système", "✦", soon("Système", "Sécurité & équipe", ["Rôles et permissions", "2FA et sessions", "Sauvegardes"])],
 };
 
+const ROLE_VIEWS = {
+  super_admin: null,
+  admin: ["dashboard", "members", "catalog", "finance", "robot", "requests", "licences", "content", "media", "themes"],
+  support: ["dashboard", "members", "licences"],
+  finance: ["dashboard", "catalog", "finance"],
+  contenu: ["dashboard", "content", "media", "themes"],
+  lecture_seule: ["dashboard"],
+};
+function visibleViews() {
+  const allowed = ROLE_VIEWS[state.role] || ROLE_VIEWS.lecture_seule;
+  return Object.entries(VIEWS).filter(([key]) => allowed === null || allowed.includes(key));
+}
+
 /* ---------- Modules additionnels (Contenu, Médias, Thèmes du site, Finance, Licences, Robot, Sécurité) ---------- */
 if (window.CC_MODULES) Object.assign(VIEWS, window.CC_MODULES({ h, $, fmt, money, num, api, toast, card, table, td, modal, confirmBox, act, field, sel, skeletons, state, render: () => render(), applyTheme, THEMES }));
 
@@ -257,7 +279,7 @@ if (window.CC_MODULES) Object.assign(VIEWS, window.CC_MODULES({ h, $, fmt, money
 function shell() {
   const side = $("#side"); side.replaceChildren(h("div", { class: "brand" }, "ORACLE", h("small", {}, "COMMAND CENTER")));
   let g = "";
-  for (const [k, [t, grp, i]] of Object.entries(VIEWS)) {
+  for (const [k, [t, grp, i]] of visibleViews()) {
     if (grp !== g) { g = grp; side.append(h("div", { class: "grp" }, grp)); }
     side.append(h("a", { href: "#" + k, "data-k": k, onclick: () => side.classList.remove("open") }, h("i", {}, i), t));
   }
@@ -269,7 +291,7 @@ function shell() {
     h("div", { class: "avatar", title: state.name }, state.name[0]));
 }
 function palette() {
-  const items = Object.entries(VIEWS).map(([k, v]) => ({ label: v[0], sub: v[1], go: () => (location.hash = k) }));
+  const items = visibleViews().map(([k, v]) => ({ label: v[0], sub: v[1], go: () => (location.hash = k) }));
   const inp = h("input", { placeholder: "Aller à…" }); const list = h("div", { class: "pal" });
   let close;
   const draw = () => { const t = inp.value.toLowerCase(); const f = items.filter((i) => i.label.toLowerCase().includes(t));
@@ -280,9 +302,14 @@ function palette() {
   close = modal([inp, list]); draw(); setTimeout(() => inp.focus(), 30);
 }
 async function render() {
-  const k = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : "dashboard";
+  const m = $("#main");
+  if (!state.role && !state.demo) { m.replaceChildren(); skeletons(m); return; }
+  const allowedViews = new Map(visibleViews());
+  const requested = location.hash.slice(1);
+  const k = allowedViews.has(requested) ? requested : (visibleViews()[0]?.[0] || "dashboard");
+  if (requested && requested !== k) { location.hash = k; return; }
   document.querySelectorAll("#side a").forEach((a) => a.classList.toggle("on", a.dataset.k === k));
-  const m = $("#main"); m.replaceChildren();
+  m.replaceChildren();
   if (state.demo) m.append(h("div", { class: "banner" }, "Mode démo : données fictives, aucune action réelle."));
   try { await VIEWS[k][3](m); } catch (e) { toast(e.message, true); }
   window.scrollTo(0, 0);
@@ -299,8 +326,10 @@ async function loadAdminIdentity() {
     const result = await api("/api/admin/v2/me");
     const fullName = String(result.user?.name || result.user?.email || "Administrateur").trim().slice(0, 120);
     state.name = fullName.split(/\s+/)[0] || "Administrateur";
+    state.role = ["super_admin", "admin", "support", "finance", "contenu", "lecture_seule"].includes(result.user?.role) ? result.user.role : "lecture_seule";
     const avatar = $("#top .avatar");
     if (avatar) { avatar.textContent = state.name.slice(0, 1); avatar.title = state.name; }
+    shell();
     await render();
   } catch (error) {
     if (error.message === "admin_auth_required") location.assign("/command-center/login");

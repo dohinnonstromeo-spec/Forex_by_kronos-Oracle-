@@ -113,6 +113,8 @@ async function robot(m) {
   skeletons(m);
   const [s, r] = await Promise.all([call("/api/admin/trading-status"), call("/api/admin/auto-trade/requests")]);
   m.replaceChildren();
+  const canManageRobot = ["super_admin", "admin"].includes(state.role);
+  const canManageLive = state.role === "super_admin";
   const reload = () => { m.replaceChildren(); robot(m); };
   const reqs = r.requests || [], avail = r.availablePairs || PAIRS;
   const active = reqs.filter(isActive);
@@ -125,7 +127,7 @@ async function robot(m) {
     stat("Ordres aujourd'hui", num(s.ordersConfirmedToday), "plafond " + num(s.dailyCapPerUser) + " / membre"),
     stat("Demandes en attente", num(reqs.filter((x) => x.approvalStatus === "pending").length), "à traiter", reqs.some((x) => x.approvalStatus === "pending") ? "warn" : "ok"),
     stat("Comptes actifs", num(active.length), "approuvés en cours"),
-    stat("Trading réel autorisé", num(reqs.filter((x) => x.live.authorized).length), "comptes"),
+    ...(canManageLive ? [stat("Trading réel autorisé", num(reqs.filter((x) => x.live.authorized).length), "comptes")] : []),
     stat("Brokers à vérifier", num(brokerKo.length), "comptes actifs sans broker", brokerKo.length ? "bad" : "ok")));
 
   const cap = h("input", { type: "number", min: "1", max: "200", value: s.dailyCapPerUser, style: "width:90px" });
@@ -154,12 +156,12 @@ async function robot(m) {
       kv("Trades max / jour", x.maxTradesPerDay), kv("R:R minimum", x.minRiskReward), kv("Plage horaire", x.tradingHoursStart ? x.tradingHoursStart + " → " + x.tradingHoursEnd : null),
       kv("Mode scalp", x.scalpEnabled ? "Activé" : "Désactivé"), kv("Mis en pause par le membre", x.userPaused ? "Oui" : "Non"),
       h("div", { class: "kv" }, h("span", {}, "Démo"), h("b", {}, brokerBadge(x.demo), " ", x.demo.enabled ? "" : "(désactivé)")),
-      h("div", { class: "kv" }, h("span", {}, "Réel"), h("b", {}, brokerBadge(x.live), " ", x.live.authorized ? h("span", { class: "badge gold" }, "Autorisé" + (x.live.authorizedBy ? " par " + x.live.authorizedBy : "")) : h("span", { class: "badge" }, "Non autorisé"), " ", x.live.enabled ? h("span", { class: "badge soon" }, "Activé par le membre") : "")),
+      ...(canManageLive ? [h("div", { class: "kv" }, h("span", {}, "Réel"), h("b", {}, brokerBadge(x.live), " ", x.live.authorized ? h("span", { class: "badge gold" }, "Autorisé" + (x.live.authorizedBy ? " par " + x.live.authorizedBy : "")) : h("span", { class: "badge" }, "Non autorisé"), " ", x.live.enabled ? h("span", { class: "badge soon" }, "Activé par le membre") : ""))] : []),
       h("div", { class: "row", style: "margin-top:18px" },
-        h("button", { class: "btn gold", onclick: () => { close(); approveForm(x, avail, reload); } }, isActive(x) ? "Modifier l'approbation" : "Approuver"),
-        x.approvalStatus === "pending" ? h("button", { class: "btn danger", onclick: () => { close(); rejectForm(x, reload); } }, "Refuser") : "",
-        isActive(x) ? h("button", { class: "btn danger", onclick: () => confirmBox("Révoquer l'approbation", x.userEmail + " : le robot s'arrête immédiatement pour ce compte.", "Révoquer", async () => { const r2 = await call("/api/admin/auto-trade/revoke", { userId: x.userId }); done(r2, "Approbation révoquée"); reload(); }) }, "Révoquer") : "",
-        x.live.authorized
+        canManageRobot ? h("button", { class: "btn gold", onclick: () => { close(); approveForm(x, avail, reload); } }, isActive(x) ? "Modifier l'approbation" : "Approuver") : "",
+        canManageRobot && x.approvalStatus === "pending" ? h("button", { class: "btn danger", onclick: () => { close(); rejectForm(x, reload); } }, "Refuser") : "",
+        canManageRobot && isActive(x) ? h("button", { class: "btn danger", onclick: () => confirmBox("Révoquer l'approbation", x.userEmail + " : le robot s'arrête immédiatement pour ce compte.", "Révoquer", async () => { const r2 = await call("/api/admin/auto-trade/revoke", { userId: x.userId }); done(r2, "Approbation révoquée"); reload(); }) }, "Révoquer") : "",
+        !canManageLive ? "" : x.live.authorized
           ? h("button", { class: "btn danger", onclick: () => confirmBox("Retirer le trading réel", x.userEmail + " ne pourra plus engager d'argent réel (le robot comme les ordres manuels).", "Retirer l'autorisation", async () => { const r2 = await call("/api/admin/auto-trade/authorize-live", { userId: x.userId, authorized: false }); done(r2, "Autorisation réelle retirée"); reload(); }) }, "Retirer le réel")
           : h("button", { class: "btn", onclick: () => { close(); liveForm(x, reload); } }, "Autoriser le réel"),
         h("button", { class: "btn", onclick: () => close() }, "Fermer"))]);
@@ -168,10 +170,10 @@ async function robot(m) {
   const draw = () => {
     const t = q.value.toLowerCase(), fn = FILTERS.find((f) => f[0] === flt)[2];
     chips.replaceChildren(...FILTERS.map(([k, l]) => h("button", { class: "chip" + (k === flt ? " on" : ""), onclick: () => { flt = k; draw(); } }, l)));
-    box.replaceChildren(card("", table(["Membre", "Approbation", "Jusqu'au", "Paires", "Démo", "Réel"], reqs.filter((x) => fn(x) && ((x.userEmail || "") + (x.userName || "")).toLowerCase().includes(t)).map((x) => {
+    box.replaceChildren(card("", table(["Membre", "Approbation", "Jusqu'au", "Paires", "Démo", ...(canManageLive ? ["Réel"] : [])], reqs.filter((x) => fn(x) && ((x.userEmail || "") + (x.userName || "")).toLowerCase().includes(t)).map((x) => {
       const [lab, cls] = apState(x);
       return h("tr", { class: "click", onclick: () => open(x) }, td(x.userName || x.userEmail), h("td", {}, h("span", { class: "badge " + cls }, lab)), td(fmt(x.approvedUntil)), td((x.approvedPairs || []).join(", ")),
-        h("td", {}, x.demo.enabled ? (x.demo.brokerConnected ? "Actif" : "Broker absent") : "Désactivé"), h("td", {}, x.live.authorized ? (x.live.enabled ? "Actif" : "Autorisé") : "—"));
+        h("td", {}, x.demo.enabled ? (x.demo.brokerConnected ? "Actif" : "Broker absent") : "Désactivé"), ...(canManageLive ? [h("td", {}, x.live.authorized ? (x.live.enabled ? "Actif" : "Autorisé") : "—")] : []));
     }))));
   };
   q.addEventListener("input", draw); draw(); m.append(q, chips, box);

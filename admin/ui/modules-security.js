@@ -105,18 +105,38 @@ function codesModal(codes, reload) {
 function twoFaCard(me, reload) {
   const on = me.user.twoFactorEnabled;
   const enable = async () => {
-    let s;
-    try { s = await call("/api/admin/v2/2fa/setup", {}); } catch (e) { return toast(e.message, true); }
+    if (on) {
+      const password = h("input", { type: "password", autocomplete: "current-password" });
+      const currentCode = h("input", { inputmode: "numeric", maxlength: "6", placeholder: "Code actuel à 6 chiffres", autocomplete: "one-time-code" });
+      let close;
+      close = modal([h("h2", {}, "Confirmer le remplacement de la 2FA"),
+        h("p", { class: "sub" }, "Saisissez votre mot de passe et un code actuel pour générer une nouvelle clé."),
+        field("Mot de passe actuel", password), field("Code 2FA actuel", currentCode),
+        h("div", { class: "row" }, h("button", { class: "btn gold", onclick: async () => {
+          try { const setup = await call("/api/admin/v2/2fa/setup", { password: password.value, currentCode: currentCode.value.trim() }); close(); openSetup(setup); }
+          catch (e) { toast(e.message, true); }
+        } }, "Continuer"), h("button", { class: "btn", onclick: () => close() }, "Annuler"))]);
+      return;
+    }
+    return openSetup();
+
+    async function openSetup(setup = null) {
+    let s = setup;
+    if (!s) { try { s = await call("/api/admin/v2/2fa/setup", {}); } catch (e) { return toast(e.message, true); } }
     const code = h("input", { inputmode: "numeric", maxlength: "6", placeholder: "Code à 6 chiffres", autocomplete: "one-time-code" });
+    const currentPassword = on ? h("input", { type: "password", autocomplete: "current-password" }) : null;
+    const currentCode = on ? h("input", { inputmode: "numeric", maxlength: "6", placeholder: "Code actuel à 6 chiffres", autocomplete: "one-time-code" }) : null;
     const uri = /^otpauth:\/\/totp\//.test(s.otpauthUri || "") ? s.otpauthUri : "";
-    const close = modal([h("h2", {}, "Activer la double authentification"),
+    const close = modal([h("h2", {}, on ? "Remplacer la double authentification" : "Activer la double authentification"),
       h("p", { class: "sub" }, "1. Dans Google Authenticator, Authy ou 1Password, ajoutez un compte avec cette clé (type « basé sur le temps »)."),
       h("div", { class: "row", style: "margin:10px 0" }, h("code", { class: "mono", style: "font-size:15px;color:var(--gold2);word-break:break-all" }, s.secret), h("button", { class: "btn", onclick: () => copy(s.secret) }, "Copier")),
       uri ? h("a", { class: "btn", href: uri, style: "display:inline-block;text-decoration:none;margin-bottom:10px" }, "Ouvrir dans mon application (téléphone)") : "",
       h("p", { class: "sub" }, "2. Saisissez le code à 6 chiffres affiché par l'application."), code,
+      ...(on ? [h("p", { class: "sub" }, "Confirmez aussi le mot de passe et le code 2FA actuel."), field("Mot de passe actuel", currentPassword), field("Code 2FA actuel", currentCode)] : []),
       h("div", { class: "row" }, h("button", { class: "btn gold", onclick: async () => {
-        try { const r = await call("/api/admin/v2/2fa/enable", { code: code.value.trim() }); close(); codesModal(r.backupCodes || [], reload); } catch (e) { toast(e.message, true); } } }, "Activer"),
+        try { const r = await call("/api/admin/v2/2fa/enable", { code: code.value.trim(), ...(on ? { password: currentPassword.value, currentCode: currentCode.value.trim() } : {}) }); close(); codesModal(r.backupCodes || [], reload); } catch (e) { toast(e.message, true); } } }, on ? "Remplacer la 2FA" : "Activer"),
         h("button", { class: "btn", onclick: () => close() }, "Annuler"))]);
+    }
   };
   const disable = () => {
     const pw = h("input", { type: "password", autocomplete: "current-password" }); const code = h("input", { inputmode: "numeric", maxlength: "6", placeholder: "Code à 6 chiffres" });
@@ -125,7 +145,9 @@ function twoFaCard(me, reload) {
   };
   return card("Double authentification",
     h("p", { class: "sub", style: "margin-bottom:12px" }, on ? "Activée : un code à usage unique est demandé à chaque connexion." : "Désactivée. Pour un espace qui pilote de l'argent réel, activez-la : un mot de passe volé ne suffira plus."),
-    h("div", { class: "row" }, h("span", { class: "badge " + (on ? "gold" : "bad") }, on ? "Activée" : "Désactivée"), on ? h("button", { class: "btn danger", onclick: disable }, "Désactiver") : h("button", { class: "btn gold", onclick: enable }, "Activer")));
+    h("div", { class: "row" }, h("span", { class: "badge " + (on ? "gold" : "bad") }, on ? "Activée" : "Désactivée"),
+      ...(on ? [h("button", { class: "btn", onclick: enable }, "Remplacer la 2FA"), h("button", { class: "btn danger", onclick: disable }, "Désactiver")]
+        : [h("button", { class: "btn gold", onclick: enable }, "Activer")])));
 }
 
 /* ---------- Équipe ---------- */

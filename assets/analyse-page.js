@@ -84,12 +84,12 @@
       // whatever was actually showing -- default or admin-overridden -- instead of
       // silently reverting a CMS edit back to the hardcoded original the first time
       // anyone submits the form.
-      const idleLabel = submit.textContent.trim() || "Lancer l'analyse Kronos";
+      const idleLabel = submit.textContent.trim() || "Lancer l'analyse Viceinté";
       submit.disabled = true;
       const progress = startAnalysisProgress(form);
       const body = Object.fromEntries(new FormData(form).entries());
       const deep = body.analysisDepth !== "Rapide";
-      setSubmitLabel(submit, deep ? "Kronos analyse en profondeur..." : "Kronos analyse rapidement...");
+      setSubmitLabel(submit, deep ? "Viceinté analyse en profondeur..." : "Viceinté analyse rapidement...");
       body.images = images;
       body.autoDetect = isAutoDetectEnabled();
       body.detectedContext = isAutoDetectEnabled() ? detectedContext : null;
@@ -399,7 +399,7 @@
       container.innerHTML = `
         <div class="analysis-card">
           <div class="direction-label">⏸ ANALYSE NON REÇUE</div>
-          <p class="mt-4 text-sm text-muted-foreground">Kronos n'a pas renvoyé de résultat dans le délai prévu. L'analyse profonde peut prendre plus longtemps quand elle croise graphes, prix, news et IA vision.</p>
+          <p class="mt-4 text-sm text-muted-foreground">Viceinté n'a pas renvoyé de résultat dans le délai prévu. L'analyse profonde peut prendre plus longtemps quand elle croise graphes, prix, news et IA vision.</p>
           <button class="new-analysis mt-4" type="button">Nouvelle analyse</button>
         </div>
       `;
@@ -428,7 +428,7 @@
       <div class="analysis-card result-console">
         <div class="result-head">
           <div>
-            <p class="analysis-kicker">Conclusion Kronos</p>
+            <p class="analysis-kicker">Conclusion Viceinté</p>
             <div class="direction-label ${buy ? "buy" : "sell"}">${result.direction} ${icon(buy ? "arrowUp" : "arrowDown")}</div>
           </div>
           <div class="result-confidence">
@@ -484,13 +484,13 @@
     const score = Math.max(0, Math.min(100, Number(result.score || 0)));
     const diagnostic = result.diagnostic || {};
     const label = result.statusLabel || diagnostic.statusLabel || "Setup non confirmé";
-    const message = result.userMessage || diagnostic.userMessage || "Kronos bloque le trade pour éviter un signal forcé.";
+    const message = result.userMessage || diagnostic.userMessage || "Viceinté bloque le trade pour éviter un signal forcé.";
     const actions = Array.isArray(result.nextActions) ? result.nextActions : diagnostic.nextActions || [];
     return `
       <div class="analysis-card no-signal-card">
         <div class="no-signal-hero">
           <div>
-            <p class="analysis-kicker">Diagnostic Kronos</p>
+            <p class="analysis-kicker">Diagnostic Viceinté</p>
             <div class="direction-label no-signal-title">⏸ ${escapeHtml(label)}</div>
           </div>
           <div class="result-confidence no-signal-confidence">
@@ -540,7 +540,7 @@
     if (!list) return;
     const visible = signals.filter((signal) => activeFilter === "Tous" || signal.type === activeFilter);
     if (!visible.length) {
-      list.innerHTML = `<div class="analysis-signal-card"><div class="signal-pair">Données marché en attente</div><div class="mt-2 text-sm text-muted-foreground">Kronos attend le serveur, l'API et l'historique nécessaire avant d'afficher un signal.</div></div>`;
+      list.innerHTML = `<div class="analysis-signal-card"><div class="signal-pair">Données marché en attente</div><div class="mt-2 text-sm text-muted-foreground">Viceinté attend le serveur, l'API et l'historique nécessaire avant d'afficher un signal.</div></div>`;
       return;
     }
     const SIGNALS_VISIBLE = 5;
@@ -560,7 +560,7 @@
         ${suspended ? renderSuspended(signal) : renderActiveSignal(signal)}
         <div class="mt-2 text-[11px] text-muted-foreground">${escapeHtml(signal.reason || "")}</div>
         ${renderQuality(signal.quality)}
-        <div class="mt-3 text-[10px] uppercase tracking-widest ${suspended ? "text-neon-orange" : "text-muted-foreground"}">${suspended ? suspensionFooter(signal) : "Propulsé par Kronos"}</div>
+        <div class="mt-3 text-[10px] uppercase tracking-widest ${suspended ? "text-neon-orange" : "text-muted-foreground"}">${suspended ? suspensionFooter(signal) : "Propulsé par Viceinté"}</div>
       </article>`;
     });
     const rest = cards.slice(SIGNALS_VISIBLE);
@@ -626,7 +626,7 @@
     `;
   }
 
-  // Second, independent opinion from the one part of Kronos with a real, backtested
+  // Second, independent opinion from the one part of Viceinté with a real, backtested
   // statistical edge (scripts/backtest.mjs) -- shown so the user can manually weigh
   // it, never used to auto-override the LLM's read (see server.mjs normalizeAnalysis:
   // deterministicCrossCheck only ever adds an `agreement` field, it doesn't touch score).
@@ -643,10 +643,10 @@
       verdict = `Pas de signal validé actuellement sur cette paire côté moteur backtesté (${escapeHtml(check.reason || "confluence insuffisante")}).`;
     } else if (check.agreement === "accord") {
       cls = "cross-check-agree";
-      verdict = `D'accord avec Kronos : ${escapeHtml(check.direction)} (confiance moteur ${check.confidence}%).`;
+      verdict = `D'accord avec Viceinté : ${escapeHtml(check.direction)} (confiance moteur ${check.confidence}%).`;
     } else if (check.agreement === "desaccord") {
       cls = "cross-check-disagree";
-      verdict = `En désaccord avec Kronos : le moteur backtesté penche pour ${escapeHtml(check.direction)} (confiance ${check.confidence}%).`;
+      verdict = `En désaccord avec Viceinté : le moteur backtesté penche pour ${escapeHtml(check.direction)} (confiance ${check.confidence}%).`;
     } else {
       verdict = `Signal actif côté moteur backtesté : ${escapeHtml(check.direction)} (confiance ${check.confidence}%).`;
     }
@@ -1019,7 +1019,7 @@
           noSignal: true,
           statusLabel: "Analyse trop longue",
           userMessage: deep
-            ? "Kronos prend trop de temps à croiser toutes les sources. Ce n'est pas forcément une panne, mais le résultat n'est pas arrivé dans le délai."
+            ? "Viceinté prend trop de temps à croiser toutes les sources. Ce n'est pas forcément une panne, mais le résultat n'est pas arrivé dans le délai."
             : "Le mode rapide doit répondre vite; le navigateur a coupé l'attente avant réception.",
           nextActions: deep
             ? ["Réessayer avec 1 seul graphe net.", "Désactiver temporairement le contexte news/API si besoin.", "Relancer l'analyse après quelques secondes."]
@@ -1033,7 +1033,7 @@
         explanation: error?.message || "Erreur réseau inconnue pendant l'analyse.",
         noSignal: true,
         statusLabel: "Réponse non reçue",
-        userMessage: "Le navigateur n'a pas pu lire la réponse de Kronos.",
+        userMessage: "Le navigateur n'a pas pu lire la réponse de Viceinté.",
         nextActions: ["Vérifier la console serveur.", "Relancer le serveur local.", "Réessayer avec une seule image."],
       };
     }

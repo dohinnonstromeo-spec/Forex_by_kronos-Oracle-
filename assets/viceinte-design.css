@@ -1,0 +1,439 @@
+/* Viceinté — couche de design. Chargée après oracle-extras.css : elle affine l'identité,
+   le menu et la typographie sans réécrire les anciennes feuilles. Étape 1 : identité,
+   polices hébergées, menu (burger mobile). Les étapes suivantes y ajoutent leurs blocs. */
+
+/* ---------- Polices hébergées (plus de dépendance à Google Fonts) ---------- */
+@font-face {
+  font-family: "Space Grotesk";
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url("/assets/fonts/space-grotesk-latin-wght-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Manrope";
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("/assets/fonts/manrope-latin-wght-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Space Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/assets/fonts/space-mono-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Space Mono";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/assets/fonts/space-mono-latin-700-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Bricolage Grotesque";
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("/assets/fonts/bricolage-grotesque-latin-wght-normal.woff2") format("woff2");
+}
+
+/* ---------- Jetons de design ---------- */
+:root {
+  --vx-gold: oklch(81% .16 78);
+  --vx-gold-deep: oklch(72% .17 62);
+  --vx-gold-soft: oklch(81% .16 78 / .14);
+  --vx-ink: oklch(11% .025 265);
+  --vx-surface: rgba(12, 17, 32, .72);
+  --vx-line: rgba(190, 215, 255, .14);
+  --vx-line-strong: rgba(190, 215, 255, .26);
+  --vx-nav-h: 68px;
+  --font-display: "Bricolage Grotesque", "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --vx-up: #35d49a;
+  --vx-down: #ff5a6a;
+  --vx-blue: #7aa2ff;
+  --vx-radius: 16px;
+  --vx-radius-sm: 10px;
+  --vx-ease: cubic-bezier(.2, .7, .2, 1);
+  /* Échelle typographique fluide : un seul endroit pour régler les titres du site. */
+  --vx-fs-display: clamp(2.1rem, 1.2rem + 3.1vw, 3.7rem);
+  --vx-fs-h2: clamp(1.6rem, 1.1rem + 1.8vw, 2.5rem);
+}
+
+html { scroll-padding-top: calc(var(--vx-nav-h) + 16px); }
+body { text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; }
+
+/* ---------- Logo Viceinté ---------- */
+.vx-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  letter-spacing: 0;
+  text-decoration: none;
+  color: var(--text-primary, #f6f8fb);
+}
+.vx-mark {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+  color: var(--vx-ink);
+  background: linear-gradient(145deg, var(--vx-gold), var(--vx-gold-deep));
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .22) inset, 0 8px 24px oklch(81% .16 78 / .32);
+  transition: transform .35s var(--vx-ease), box-shadow .35s var(--vx-ease);
+}
+.vx-brand:hover .vx-mark { transform: rotate(-6deg) scale(1.05); }
+.vx-word { display: grid; line-height: 1; gap: 3px; }
+.vx-word b {
+  font-family: var(--font-display);
+  font-size: 1.18rem;
+  font-weight: 700;
+  letter-spacing: .12em;
+}
+.vx-word small {
+  font-family: var(--font-mono);
+  font-size: .58rem;
+  letter-spacing: .26em;
+  text-transform: uppercase;
+  color: var(--vx-gold);
+  opacity: .9;
+}
+/* Les anciennes règles mobiles cachaient le nom à côté du logo : on le garde visible. */
+.vx-brand .vx-word { display: grid !important; }
+
+/* ---------- Barre de menu ---------- */
+.oracle-nav,
+.home-header {
+  background: linear-gradient(180deg, rgba(7, 10, 20, .86), rgba(7, 10, 20, .62));
+  border-bottom: 1px solid var(--vx-line);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  transition: background .3s var(--vx-ease), box-shadow .3s var(--vx-ease);
+}
+.vx-scrolled.oracle-nav,
+.vx-scrolled.home-header,
+.vx-scrolled .oracle-nav,
+.oracle-nav.vx-scrolled,
+.home-header.vx-scrolled {
+  background: rgba(7, 10, 20, .92);
+  box-shadow: 0 10px 40px rgba(0, 0, 0, .35);
+}
+.oracle-nav-inner,
+.home-nav { min-height: var(--vx-nav-h); }
+.oracle-nav-inner { padding-top: 0; padding-bottom: 0; }
+
+.oracle-links,
+.home-links {
+  gap: 4px;
+  font-size: .86rem;
+  font-weight: 600;
+  letter-spacing: .01em;
+}
+.oracle-links a,
+.home-links a {
+  position: relative;
+  padding: 9px 13px;
+  border-radius: 999px;
+  color: var(--text-secondary, #d3dbe8);
+  transition: color .2s var(--vx-ease), background .2s var(--vx-ease);
+}
+.oracle-links a:hover,
+.home-links a:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, .07);
+}
+.oracle-links a[aria-current="page"],
+.home-links a[aria-current="page"] {
+  color: var(--vx-gold);
+  background: var(--vx-gold-soft);
+}
+.oracle-links a[aria-current="page"]::after,
+.home-links a[aria-current="page"]::after { display: none; }
+
+/* Appels à l'action du menu : « Tester » en contour, « Inscription » plein. */
+.oracle-links a[data-cta-trial],
+.home-links a[data-cta-trial] {
+  margin-left: 6px;
+  border: 1px solid oklch(81% .16 78 / .5);
+  color: var(--vx-gold);
+}
+.oracle-links a[data-cta-trial]:hover,
+.home-links a[data-cta-trial]:hover { background: var(--vx-gold-soft); color: var(--vx-gold); }
+.oracle-links a[data-nav-signup],
+.home-links a[data-nav-signup] {
+  color: var(--vx-ink);
+  background: linear-gradient(145deg, var(--vx-gold), var(--vx-gold-deep));
+  box-shadow: 0 6px 20px oklch(81% .16 78 / .28);
+}
+.oracle-links a[data-nav-signup]:hover,
+.home-links a[data-nav-signup]:hover { color: var(--vx-ink); filter: brightness(1.06); transform: translateY(-1px); }
+
+/* ---------- Bouton burger (ajouté par viceinte-ui.js) ---------- */
+.vx-burger {
+  display: none;
+  width: 44px;
+  height: 44px;
+  margin-left: auto;
+  padding: 0;
+  border: 1px solid var(--vx-line-strong);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .04);
+  color: var(--text-primary, #f6f8fb);
+  cursor: pointer;
+  place-items: center;
+}
+.vx-burger span,
+.vx-burger span::before,
+.vx-burger span::after {
+  content: "";
+  display: block;
+  width: 18px;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+  transition: transform .3s var(--vx-ease), opacity .2s, background .2s;
+}
+.vx-burger span { position: relative; }
+.vx-burger span::before { position: absolute; top: -6px; }
+.vx-burger span::after { position: absolute; top: 6px; }
+.vx-open .vx-burger span { background: transparent; }
+.vx-open .vx-burger span::before { transform: translateY(6px) rotate(45deg); }
+.vx-open .vx-burger span::after { transform: translateY(-6px) rotate(-45deg); }
+.vx-burger:focus-visible { outline: 2px solid var(--vx-gold); outline-offset: 2px; }
+
+@media (max-width: 900px) {
+  body.vx-nav-ready .vx-burger { display: grid; }
+  /* Le panneau s'accroche à la barre entière (pleine largeur), pas au conteneur interne. */
+  body.vx-nav-ready .oracle-nav-inner,
+  body.vx-nav-ready .home-nav { position: static; }
+  body.vx-nav-ready .oracle-nav-inner::after { display: none; }
+
+  /* Le menu devient un panneau déroulant sous la barre. */
+  body.vx-nav-ready .oracle-links,
+  body.vx-nav-ready .home-links {
+    display: none !important;
+    position: absolute;
+    top: calc(100% + 1px);
+    left: 0;
+    right: 0;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    margin: 0;
+    padding: 14px 16px 20px;
+    overflow: visible;
+    background: rgb(7, 10, 20) !important;
+    border-bottom: 1px solid var(--vx-line-strong);
+    box-shadow: 0 30px 60px rgba(0, 0, 0, .5);
+    font-size: 1rem;
+    max-height: calc(100dvh - var(--vx-nav-h));
+    overflow-y: auto;
+  }
+  body.vx-nav-ready .vx-open .oracle-links,
+  body.vx-nav-ready .vx-open .home-links {
+    display: flex !important;
+    animation: vx-drop .28s var(--vx-ease);
+  }
+  /* Les anciennes règles cachaient presque tous les liens sur mobile : on les rend tous. */
+  body.vx-nav-ready .home-links a,
+  body.vx-nav-ready .oracle-links a {
+    display: flex !important;
+    align-items: center;
+    min-height: 48px;
+    padding: 0 16px;
+    font-size: 1rem;
+    border-radius: 14px;
+  }
+  body.vx-nav-ready .oracle-links a[hidden],
+  body.vx-nav-ready .home-links a[hidden] { display: none !important; }
+  body.vx-nav-ready .oracle-links a[data-cta-trial],
+  body.vx-nav-ready .home-links a[data-cta-trial] { margin: 6px 0 0; justify-content: center; }
+  body.vx-nav-ready .oracle-links a[data-nav-signup],
+  body.vx-nav-ready .home-links a[data-nav-signup] { justify-content: center; }
+}
+@keyframes vx-drop {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: none; }
+}
+@media (max-width: 380px) {
+  .vx-word small { display: none; }
+}
+
+/* ---------- Corrections de mise en page ---------- */
+/* Page Indicateur SMC : le haut de page passait sous le menu fixe. */
+.oracle-main.smc-main { padding-top: calc(var(--vx-nav-h) + 3.5rem); }
+.smc-hero h1 { font-size: var(--vx-fs-display); line-height: 1.05; }
+.smc-hero .smc-badges { margin-bottom: 1.75rem; }
+
+@media (prefers-reduced-motion: reduce) {
+  .vx-brand:hover .vx-mark { transform: none; }
+  body.vx-nav-ready .vx-open .oracle-links,
+  body.vx-nav-ready .vx-open .home-links { animation: none; }
+  html { scroll-behavior: auto; }
+}
+
+/* =====================================================================
+   Système global : typographie, intitulés, boutons, champs, cartes.
+   S'applique à toutes les pages (analyse, tableau de bord, connexion…).
+   ===================================================================== */
+h1, h2, h3, .analysis-title, .home-section-head h2 {
+  font-family: var(--font-display);
+  letter-spacing: -.018em;
+  font-weight: 700;
+  text-wrap: balance;
+}
+p, li { text-wrap: pretty; }
+
+/* Intitulés de section : du texte normal précédé d'un trait doré (comme un niveau de prix),
+   à la place des majuscules espacées en police mono. */
+.analysis-kicker,
+.home-section-head p,
+.admin-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-sans);
+  font-size: .92rem;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--vx-gold);
+}
+.analysis-kicker::before,
+.home-section-head p::before,
+.admin-eyebrow::before {
+  content: "";
+  width: 22px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--vx-gold);
+}
+.home-section-head.left p,
+.home-section-head p { justify-self: start; }
+
+/* Boutons principaux : un seul style d'or sur tout le site. */
+.home-button.primary,
+.analysis-submit,
+.pricing-card-premium-cta,
+.home-nav-cta {
+  border: 0;
+  border-radius: 14px;
+  color: var(--vx-ink);
+  background: linear-gradient(145deg, var(--vx-gold), var(--vx-gold-deep));
+  box-shadow: 0 10px 30px oklch(81% .16 78 / .28), 0 0 0 1px rgba(255, 255, 255, .25) inset;
+  font-weight: 800;
+  transition: transform .25s var(--vx-ease), box-shadow .25s var(--vx-ease), filter .25s;
+}
+.home-button.primary:hover,
+.analysis-submit:hover:not(:disabled),
+.pricing-card-premium-cta:hover {
+  transform: translateY(-2px);
+  filter: brightness(1.05);
+  box-shadow: 0 16px 40px oklch(81% .16 78 / .38), 0 0 0 1px rgba(255, 255, 255, .3) inset;
+}
+.home-button.secondary,
+.pricing-card-free-cta {
+  border: 1px solid var(--vx-line-strong);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, .04);
+  color: var(--text-primary, #f6f8fb);
+  transition: background .25s var(--vx-ease), border-color .25s var(--vx-ease), transform .25s var(--vx-ease);
+}
+.home-button.secondary:hover,
+.pricing-card-free-cta:hover {
+  background: rgba(255, 255, 255, .09);
+  border-color: oklch(81% .16 78 / .5);
+  transform: translateY(-2px);
+}
+a:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--vx-gold);
+  outline-offset: 3px;
+}
+
+/* Champs de formulaire. */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+select,
+textarea {
+  border-radius: var(--vx-radius-sm);
+  border: 1px solid var(--vx-line-strong);
+  background: rgba(5, 8, 16, .6);
+  color: var(--text-primary, #f6f8fb);
+  transition: border-color .2s var(--vx-ease), box-shadow .2s var(--vx-ease);
+}
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+select:focus,
+textarea:focus {
+  border-color: var(--vx-gold);
+  box-shadow: 0 0 0 4px oklch(81% .16 78 / .16);
+}
+
+/* Cartes : des « zones » à bord net plutôt que des boîtes identiques. */
+.analysis-hero,
+.analysis-panel,
+.glass-card,
+.dashboard-panel,
+.dashboard-card,
+.dashboard-status-card,
+.payment-method-card {
+  border-radius: var(--vx-radius);
+  border: 1px solid var(--vx-line);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, .035), rgba(255, 255, 255, 0) 38%),
+    var(--vx-surface);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, .35);
+}
+.analysis-hero { border-top: 2px solid oklch(81% .16 78 / .7); }
+.analysis-title { font-size: clamp(1.9rem, 1.2rem + 2.4vw, 3rem); line-height: 1.04; }
+
+/* Onglets du tableau de bord. */
+.oracle-tabs-btn { border-radius: 999px; transition: background .2s var(--vx-ease), color .2s var(--vx-ease); }
+.oracle-tabs-btn.active, .oracle-tabs-btn[aria-selected="true"] {
+  background: var(--vx-gold-soft);
+  color: var(--vx-gold);
+}
+
+/* Progression de lecture : fin trait doré sous la barre de menu. */
+.oracle-nav::after,
+.home-header::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  transform-origin: left;
+  transform: scaleX(var(--vx-p, 0));
+  background: linear-gradient(90deg, var(--vx-gold-deep), var(--vx-gold));
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-button.primary:hover, .analysis-submit:hover, .pricing-card-premium-cta:hover,
+  .home-button.secondary:hover, .pricing-card-free-cta:hover { transform: none; }
+}
+
+/* Texte d'aide des tableaux de bord : contraste suffisant sur fond sombre. */
+.dashboard-status-intro, .dashboard-history-note, .dashboard-trade-note { color: var(--text-secondary, #d3dbe8); }
+/* Évite la barre de défilement horizontale causée par des halos décoratifs qui dépassent. */
+body { overflow-x: clip; }
+
+/* Page Indicateur SMC : cartes plus nettes, capture qui s'anime au survol. */
+.smc-card { border-radius: 20px; border-color: var(--vx-line); background: rgba(11, 16, 30, .72); overflow: hidden; transition: border-color .3s var(--vx-ease), transform .3s var(--vx-ease); }
+.smc-card:hover { border-color: oklch(81% .16 78 / .45); transform: translateY(-3px); }
+.smc-card img { transition: transform .5s var(--vx-ease); }
+.smc-card:hover img { transform: scale(1.03); }
+.smc-badges li { background: rgba(255, 255, 255, .04); border-color: var(--vx-line-strong); }
+@media (prefers-reduced-motion: reduce) { .smc-card:hover, .smc-card:hover img { transform: none; } }
+
+/* ---------- Correctifs petits écrans ---------- */
+/* Les mots longs ne doivent jamais dépasser du cadre, même si une police ne se charge pas. */
+h1, h2, h3, p, li, a, summary { overflow-wrap: break-word; }
+/* Liens du pied de page : ils passent à la ligne au lieu de dépasser (écrans de 360 px). */
+.home-footer > div:last-child { display: flex; flex-wrap: wrap; gap: 8px 18px; min-width: 0; }
+/* En-tête de la page Indicateur SMC : texte centré, donc intitulé centré et sans trait isolé. */
+.smc-hero .analysis-kicker { justify-content: center; flex-wrap: wrap; text-align: center; }
+.smc-hero .analysis-kicker::before { display: none; }

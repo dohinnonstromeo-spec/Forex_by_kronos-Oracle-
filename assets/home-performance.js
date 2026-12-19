@@ -48,7 +48,12 @@
 
   function setMetric(name, value) {
     const node = document.querySelector(`[data-home-metric="${name}"]`);
-    if (node) node.textContent = value;
+    if (!node) return;
+    node.textContent = value;
+    // Un « 0 » ou un « — » donne l'impression d'un site vide : on masque ce chiffre
+    // tant qu'il n'a rien de concret à montrer (la précision garde son « En audit »).
+    const empty = name !== "precision" && ["0", "—", ""].includes(String(value).trim());
+    if (node.parentElement) node.parentElement.hidden = empty;
   }
 
   function renderPerformance(data) {
@@ -59,7 +64,7 @@
     renderRecent(panel, data);
   }
 
-  // Winrate is not the number that determines whether Kronos is profitable
+  // Winrate is not the number that determines whether Viceinté is profitable
   // (see scripts/backtest.mjs: 38.6% winrate, +0.048R expectancy, still
   // net positive) -- expectancy (R moyen) leads here, winrate is secondary.
   function renderStats(panel, data) {
@@ -68,7 +73,7 @@
     const n = Number(data.closedAnalyses || 0);
     const confidenceLabel = data.precisionConfidenceLabel || "aucune donnée";
     if (!n) {
-      grid.innerHTML = statCell("Aucune donnée pour l'instant: Kronos n'a pas encore de signal clôturé à mesurer.");
+      grid.innerHTML = statCell("Aucune donnée pour l'instant: Viceinté n'a pas encore de signal clôturé à mesurer.");
       return;
     }
     const avgR = Number.isFinite(data.avgR) ? data.avgR : null;

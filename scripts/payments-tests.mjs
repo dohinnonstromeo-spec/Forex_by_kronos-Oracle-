@@ -294,6 +294,18 @@ test("webhook : statut non payé ignoré, montant différent mis en vérificatio
   const forced = await ctx.call("POST", "/api/admin/orders/mark-paid", { body: { orderId: order.id } });
   assert.equal(forced.res.status, 200);
   assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM mt5_licenses").get().n, 1);
+
+  for (const payload of [
+    { status: "paid" },
+    { status: "paid", amount: order.amount, currency: "EUR", product: order.product },
+    { status: "paid", amount: order.amount, currency: "XOF", product: "premium_monthly" },
+  ]) {
+    const candidate = await orderForHttp(ctx);
+    const result = await ctx.call("POST", "/api/payments/webhook", signedWebhook({ reference: candidate.id, ...payload }));
+    assert.equal(result.res.body.review, true);
+    assert.equal(ctx.db.prepare("SELECT status FROM payment_orders WHERE id = ?").get(candidate.id).status, "review");
+  }
+  assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM mt5_licenses").get().n, 1);
 });
 
 test("checkout http : indisponible tant que le service n'est pas configuré", async () => {
@@ -354,4 +366,95 @@ test("promo : prix snapshot et consommation idempotente", async () => {
   await ctx.call("POST", "/api/admin/orders/mark-paid", { body: { orderId } });
   assert.equal(ctx.db.prepare("SELECT used FROM promos WHERE code='SAVE20'").get().used, 1);
   assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM promo_redemptions WHERE order_id=?").get(orderId).n, 1);
+});
+
+test("provider iKeePay : variables IKEEPAY_*, clé publique en en-tête, non configuré sans URL", async () => {
+  assert.equal(resolvePaymentProvider({ PAYMENT_PROVIDER: "ikeepay", IKEEPAY_SECRET_KEY: "sk", IKEEPAY_PUBLIC_KEY: "pk", IKEEPAY_WEBHOOK_TOKEN: "tok" }).isConfigured(), false);
+  const env = { PAYMENT_PROVIDER: "ikeepay", IKEEPAY_API_BASE_URL: "https://api.ikeepay.test", IKEEPAY_SECRET_KEY: "sk", IKEEPAY_PUBLIC_KEY: "pk", IKEEPAY_WEBHOOK_TOKEN: "tok" };
+  const provider = resolvePaymentProvider(env);
+  assert.equal(provider.name, "ikeepay");
+  assert.equal(provider.isConfigured(), true);
+  const realFetch = globalThis.fetch;
+  let seen;
+  globalThis.fetch = async (url, init) => { seen = { url, init }; return new Response(JSON.stringify({ checkout_url: "https://pay.ikeepay.test/c/1", id: "tx1" }), { status: 200 }); };
+  try {
+    const out = await provider.createCheckout({ order: { id: "o1", amount: 100, currency: "XOF", product: "smc_license" }, product: { label: "SMC" }, user: { email: "a@b.c" }, returnUrl: "https://x.test/r", callbackUrl: "https://x.test/cb" });
+    assert.equal(out.url, "https://pay.ikeepay.test/c/1");
+    assert.equal(seen.init.headers["X-Public-Key"], "pk");
+    assert.equal(seen.init.headers.Authorization, "Bearer sk");
+  } finally { globalThis.fetch = realFetch; }
+  const body = JSON.stringify({ data: { transaction: { state: "SUCCESS", ref: "ord_0123456789abcdef", amount: 100 } } });
+  const ok = await provider.verifyWebhook({ headers: {}, rawBody: body, query: new URLSearchParams("k=tok") });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.orderId, "ord_0123456789abcdef");
+  assert.equal(ok.paid, true);
+  assert.equal(ok.amount, 100);
+  const bad = await provider.verifyWebhook({ headers: {}, rawBody: body, query: new URLSearchParams("k=autre") });
+  assert.equal(bad.error, "invalid_token");
+  assert.equal((await provider.verifyWebhook({ headers: {}, rawBody: body })).error, "invalid_token");
+});
+
+test("iKeePay webhook with both credentials requires the URL token and HMAC signature", async () => {
+  const provider = resolvePaymentProvider({
+    PAYMENT_PROVIDER: "ikeepay", IKEEPAY_API_BASE_URL: "https://api.ikeepay.test", IKEEPAY_SECRET_KEY: "sk",
+    IKEEPAY_WEBHOOK_TOKEN: "tok", IKEEPAY_WEBHOOK_SECRET: "whsec_test",
+  });
+  const rawBody = JSON.stringify({ status: "success", reference: "ord_0123456789abcdef", amount: 19900 });
+  const signature = computeWebhookSignature("whsec_test", rawBody);
+  const query = new URLSearchParams("k=tok");
+  assert.equal((await provider.verifyWebhook({ headers: { "x-signature": signature }, rawBody, query })).ok, true);
+  assert.equal((await provider.verifyWebhook({ headers: {}, rawBody, query })).error, "invalid_signature");
+  assert.equal((await provider.verifyWebhook({ headers: { "x-signature": signature }, rawBody, query: new URLSearchParams("k=bad") })).error, "invalid_token");
+});
+
+test("compte client : le membre renseigne ses comptes MT5 sur sa propre licence seulement", async () => {
+  const { call, db, state } = setup();
+  const { res } = await call("POST", "/api/payments/checkout", { body: { product: "smc_license" } });
+  await call("POST", "/api/admin/orders/mark-paid", { body: { orderId: res.body.orderId } });
+  const lic = db.prepare("SELECT * FROM mt5_licenses").get();
+  const url = "/api/payments/my-licence/accounts";
+
+  const bad = await call("POST", url, { body: { id: lic.id, account1: "abc" } });
+  assert.equal(bad.res.status, 400);
+  const none = await call("POST", url, { body: { id: lic.id } });
+  assert.equal(none.res.status, 400);
+  const same = await call("POST", url, { body: { id: lic.id, account1: "555", account2: "555" } });
+  assert.equal(same.res.status, 400);
+
+  const ok = await call("POST", url, { body: { id: lic.id, account1: "555", account2: "777", whatsapp: "+22901979610" } });
+  assert.equal(ok.res.status, 200);
+  const after = db.prepare("SELECT * FROM mt5_licenses WHERE id = ?").get(lic.id);
+  assert.equal(after.account_1, "555");
+  assert.equal(after.account_2, "777");
+  assert.equal(after.status, "draft");
+
+  // Licence d'un autre membre : introuvable. Licence déjà préparée : verrouillée.
+  db.prepare("UPDATE mt5_licenses SET user_id = 'autre' WHERE id = ?").run(lic.id);
+  assert.equal((await call("POST", url, { body: { id: lic.id, account1: "9" } })).res.status, 404);
+  db.prepare("UPDATE mt5_licenses SET user_id = 'u1', status = 'delivered' WHERE id = ?").run(lic.id);
+  assert.equal((await call("POST", url, { body: { id: lic.id, account1: "9" } })).res.status, 409);
+
+  state.loggedIn = false;
+  assert.equal((await call("POST", url, { body: { id: lic.id, account1: "9" } })).res.status, 401);
+  assert.equal((await call("GET", url)).res.status, 405);
+});
+
+test("webhook iKeePay de bout en bout : jeton dans l'adresse, commande payée une seule fois", async () => {
+  const env = { PAYMENT_PROVIDER: "ikeepay", IKEEPAY_API_BASE_URL: "https://api.ikeepay.test", IKEEPAY_SECRET_KEY: "sk", IKEEPAY_PUBLIC_KEY: "pk", IKEEPAY_WEBHOOK_TOKEN: "tok" };
+  const { call, db } = setup(env);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ checkout_url: "https://pay.ikeepay.test/c/1" }), { status: 200 });
+  let orderId;
+  try {
+    const checkout = await call("POST", "/api/payments/checkout", { body: { product: "smc_license" } });
+    assert.equal(checkout.res.status, 200);
+    orderId = checkout.res.body.orderId;
+  } finally { globalThis.fetch = realFetch; }
+  const raw = JSON.stringify({ status: "success", metadata: { ref: orderId }, amount: 19900 });
+  assert.equal((await call("POST", "/api/payments/webhook", { rawBody: raw })).res.status, 401);
+  assert.equal((await call("POST", "/api/payments/webhook?k=faux", { rawBody: raw })).res.status, 401);
+  assert.equal((await call("POST", "/api/payments/webhook?k=tok", { rawBody: raw })).res.status, 200);
+  await call("POST", "/api/payments/webhook?k=tok", { rawBody: raw });
+  assert.equal(db.prepare("SELECT status FROM payment_orders WHERE id = ?").get(orderId).status, "paid");
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM mt5_licenses").get().n, 1);
 });

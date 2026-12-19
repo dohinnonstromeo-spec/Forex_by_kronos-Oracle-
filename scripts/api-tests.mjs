@@ -277,13 +277,25 @@ test("admin console: login creates a scoped session, enforces role permissions, 
   assert.equal(revoke.data.ok, true);
   const forbidden = await fetch(`${BASE}/api/admin/v2/team`, { headers: { Cookie: cookie } });
   assert.equal(forbidden.status, 403);
-  const overviewForbidden = await fetch(`${BASE}/api/admin/v2/overview`, { headers: { Cookie: cookie } });
-  assert.equal(overviewForbidden.status, 403);
+  const supportOverview = await fetch(`${BASE}/api/admin/v2/overview`, { headers: { Cookie: cookie } });
+  assert.equal(supportOverview.status, 200);
+  const supportOverviewData = await supportOverview.json();
+  assert.equal(typeof supportOverviewData.members.total, "number");
+  assert.equal(supportOverviewData.revenue30d, null);
+  assert.equal(supportOverviewData.ordersToday, null);
+  assert.deepEqual(supportOverviewData.series.revenue, []);
   assert.equal((await fetch(`${BASE}/api/admin/trading-status`, { headers: { Cookie: cookie } })).status, 403);
   assert.equal((await fetch(`${BASE}/api/admin/auto-trade/requests`, { headers: { Cookie: cookie } })).status, 403);
   const dbForRole = new DatabaseSync(dbPath);
-  dbForRole.prepare("UPDATE users SET admin_role = 'admin' WHERE email = ?").run(email);
+  dbForRole.prepare("UPDATE users SET admin_role = 'lecture_seule' WHERE email = ?").run(email);
   dbForRole.close();
+  assert.equal((await fetch(`${BASE}/api/admin/v2/overview`, { headers: { Cookie: cookie } })).status, 200);
+  for (const path of ["/api/admin/v2/team", "/api/admin/v2/backups", "/api/admin/mt5-licenses/config", "/api/admin/orders"]) {
+    assert.equal((await fetch(`${BASE}${path}`, { headers: { Cookie: cookie } })).status, 403, `lecture_seule should not read ${path}`);
+  }
+  const dbRestoreRole = new DatabaseSync(dbPath);
+  dbRestoreRole.prepare("UPDATE users SET admin_role = 'admin' WHERE email = ?").run(email);
+  dbRestoreRole.close();
   const overviewRes = await fetch(`${BASE}/api/admin/v2/overview`, { headers: { Cookie: cookie } });
   assert.equal(overviewRes.status, 200);
   const overview = await overviewRes.json();

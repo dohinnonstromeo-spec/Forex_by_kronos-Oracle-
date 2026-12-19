@@ -139,17 +139,19 @@ La console admin est disponible sur `/command-center/`. Elle rassemble les membr
 - `support` : membres et licences.
 - `finance` : paiements, commandes et catalogue.
 - `contenu` : contenu du site et thèmes.
-- `lecture_seule` : endpoints GET uniquement.
+- `lecture_seule` : tableau de bord réduit et lecture de ses propres sessions; pas d'accès à l'équipe, aux sauvegardes, aux commandes ni aux fichiers de configuration des licences.
 
 `ADMIN_TOKEN` est un accès API de secours, il n'ouvre pas la console et ne peut pas autoriser le trading réel. Définissez `ADMIN_TOKEN_DISABLED=1` pour le désactiver. N'inscrivez aucune valeur secrète dans le dépôt.
 
 ### Variables d'environnement admin
 
-- `ADMIN_2FA_ENCRYPTION_KEY` : clé dédiée au chiffrement des secrets TOTP, 32 caractères minimum; différente des clés broker.
+- `ADMIN_2FA_ENCRYPTION_KEY` : nouvelle clé aléatoire dédiée au chiffrement des secrets TOTP, 32 caractères minimum; différente de toute clé broker et conservée dans Render. Ne la changez pas sans procédure de rotation, sinon les secrets 2FA existants ne pourront plus être déchiffrés.
 - `ADMIN_TOKEN` : facultatif, accès API de secours.
 - `ADMIN_TOKEN_DISABLED=1` : désactive cet accès de secours.
 - `DATABASE_URL` : base persistante partagée par les sessions admin, les journaux et les sauvegardes.
 - `BACKUP_DIR` : facultatif, dossier de sortie local pour `scripts/backup.mjs`.
+
+Sur Render, définissez `ADMIN_2FA_ENCRYPTION_KEY` avant de créer ou d'activer les comptes admin. Une fois les comptes vérifiés, définissez `ADMIN_TOKEN_DISABLED=1`. Les connexions sont limitées à 20 tentatives par email et par fenêtre de 15 minutes, indépendamment de l'adresse IP, avec une limite supplémentaire de 8 tentatives par paire IP/email. Pour l'adresse IP, l'application utilise `CF-Connecting-IP` de l'entrée publique Render et ignore `X-Forwarded-For`, dont l'adresse de gauche peut être fournie par le client. Les requêtes privées qui contournent Cloudflare retombent sur l'adresse de socket; la limite par email reste indépendante de l'IP.
 
 ### Structure du code admin
 

@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { isIP } from "node:net";
 import { ADMIN_PERMISSIONS, ADMIN_ROLES, adminPermissionForPath, roleHasPermission } from "./permissions.mjs";
 import { createTotpSecret, totpCode, verifyTotp } from "./totp.mjs";
 
@@ -10,8 +11,41 @@ const roleRank = { super_admin: 100, admin: 80, support: 40, finance: 40, conten
 
 function tokenHash(value) { return createHash("sha256").update(String(value)).digest("hex"); }
 function safeJson(value, fallback) { try { return JSON.parse(value || ""); } catch { return fallback; } }
-function cleanIp(req) { return String(req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "").split(",")[0].trim().slice(0, 64); }
+export function adminClientIp(req) {
+  const forwarded = Array.isArray(req.headers["cf-connecting-ip"])
+    ? req.headers["cf-connecting-ip"][0]
+    : req.headers["cf-connecting-ip"];
+  const candidate = String(forwarded || "").trim();
+  if (isIP(candidate)) return candidate;
+  return String(req.socket?.remoteAddress || "unknown").replace(/[\r\n\0]/g, "").slice(0, 64);
+}
 function cleanDevice(req) { return String(req.headers["user-agent"] || "Inconnu").replace(/[\r\n\0]/g, " ").slice(0, 180); }
+
+export function createAdminLoginRateLimiter({ windowMs = 15 * 60_000, maxEntries = 10_000 } = {}) {
+  const attempts = new Map();
+  const isLimited = (key, limit, now = Date.now()) => {
+    const prior = attempts.get(key);
+    if (prior && now - prior.startedAt < windowMs && prior.count >= limit) return true;
+    if (prior && now - prior.startedAt < windowMs) prior.count += 1;
+    else {
+      if (attempts.size >= maxEntries) {
+        for (const [entryKey, entry] of attempts) if (now - entry.startedAt >= windowMs) attempts.delete(entryKey);
+      }
+      if (!attempts.has(key) && attempts.size >= maxEntries) return true;
+      attempts.set(key, { startedAt: now, count: 1 });
+    }
+    return false;
+  };
+  isLimited.reset = (key) => attempts.delete(key);
+  return isLimited;
+}
+
+export async function hasValidTwoFactorReauthentication(user, body, verifyPassword, verifyCode) {
+  const password = String(body?.password || "");
+  const code = String(body?.currentCode || "");
+  if (!password || !code || !verifyPassword(password, user?.passwordHash)) return false;
+  try { return Boolean(await verifyCode(user, code)); } catch { return false; }
+}
 
 export function createAdminSecurity(deps) {
   const { sqlRun, sqlGet, sqlAll, readBody, sendJson, verifyPassword, hashPassword, passwordNeedsRehash,
@@ -19,7 +53,7 @@ export function createAdminSecurity(deps) {
   const encryptionKey = env.ADMIN_2FA_ENCRYPTION_KEY && String(env.ADMIN_2FA_ENCRYPTION_KEY).length >= 32
     ? createHash("sha256").update(String(env.ADMIN_2FA_ENCRYPTION_KEY)).digest()
     : null;
-  const loginAttempts = new Map();
+  const isLoginRateLimited = createAdminLoginRateLimiter();
   const challenges = new Map();
   let schemaPromise = null;
 
@@ -147,22 +181,8 @@ export function createAdminSecurity(deps) {
     const expires = new Date(now.getTime() + IDLE_MS).toISOString();
     const id = `ads_${randomBytes(20).toString("hex")}`;
     await sqlRun(`INSERT INTO admin_sessions (id, token_hash, user_id, device, ip, created_at, last_seen_at, expires_at, absolute_expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, tokenHash(token), user.id, cleanDevice(req), cleanIp(req), nowIso, nowIso, expires, absolute]);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, tokenHash(token), user.id, cleanDevice(req), adminClientIp(req), nowIso, nowIso, expires, absolute]);
     setAdminCookie(res, token, req);
-  }
-
-  function rateLimited(key) {
-    const now = Date.now();
-    const old = loginAttempts.get(key);
-    if (old && now - old.startedAt < 15 * 60_000 && old.count >= 8) return true;
-    if (!old || now - old.startedAt >= 15 * 60_000) loginAttempts.set(key, { startedAt: now, count: 1 });
-    else old.count += 1;
-    if (loginAttempts.size > 5000) {
-      for (const [k, v] of loginAttempts) if (now - v.startedAt > 15 * 60_000) loginAttempts.delete(k);
-      while (loginAttempts.size > 5000) loginAttempts.delete(loginAttempts.keys().next().value);
-    }
-    if (challenges.size > 5000) for (const [k, v] of challenges) if (v.expiresAt <= now) challenges.delete(k);
-    return false;
   }
 
   async function consumeTotp(user, code) {
@@ -200,9 +220,11 @@ export function createAdminSecurity(deps) {
     const body = await readBody(req);
     const email = String(body?.email || "").trim().toLowerCase().slice(0, 254);
     const password = String(body?.password || "");
-    const key = `${cleanIp(req)}:${email}`;
-    if (rateLimited(key)) return sendJson(res, 429, { ok: false, error: "admin_login_rate_limited" });
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length > 1024) return sendJson(res, 400, { ok: false, error: "invalid_request" });
+    const ip = adminClientIp(req);
+    const emailLimited = isLoginRateLimited(`email:${email}`, 20);
+    const ipAndEmailLimited = isLoginRateLimited(`ip-email:${ip}:${email}`, 8);
+    if (emailLimited || ipAndEmailLimited) return sendJson(res, 429, { ok: false, error: "admin_login_rate_limited" });
     await ensureSchema();
     const row = await sqlGet("SELECT id, email, name, password_hash, admin_role, admin_suspended, admin_totp_enabled, admin_totp_secret, admin_totp_last_counter, admin_backup_hashes FROM users WHERE email = ?", [email]);
     if (!row || !validRoles.has(row.admin_role) || Number(row.admin_suspended) || !verifyPassword(password, row.password_hash)) {
@@ -221,11 +243,12 @@ export function createAdminSecurity(deps) {
       const user = { id: row.id, twoFactorSecret: row.admin_totp_secret, lastTotpCounter: Number(row.admin_totp_last_counter ?? -1), backupHashes: safeJson(row.admin_backup_hashes, []) };
       if (!await consumeTotp(user, code)) return sendJson(res, 401, { ok: false, error: "invalid_two_factor_code" });
     }
-    loginAttempts.delete(key);
     const legacySession = await deps.currentSession(req);
     const priorDevices = legacySession ? [] : await sqlAll("SELECT DISTINCT device FROM admin_sessions WHERE user_id = ? AND device <> ? LIMIT 20", [row.id, cleanDevice(req)]);
     const user = { id: row.id, email: row.email, name: row.name, adminRole: row.admin_role };
     await createSession(req, res, user);
+    isLoginRateLimited.reset(`email:${email}`);
+    isLoginRateLimited.reset(`ip-email:${ip}:${email}`);
     await sqlRun("UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?", [new Date().toISOString(), new Date().toISOString(), row.id]);
     await notify("admin_login", email, { newDevice: Boolean(priorDevices.length) });
     await audit(req, { user, via: "session" }, "admin_login", email, { newDevice: Boolean(priorDevices.length) });
@@ -317,6 +340,17 @@ export function createAdminSecurity(deps) {
       return sendJson(res, 200, { ok: true }), true;
     }
     if (path === "/api/admin/v2/2fa/setup" && req.method === "POST") {
+      const body = await readBody(req);
+      if (session.user.twoFactorEnabled) {
+        const currentCodeValid = (user, code) => {
+          if (!user.twoFactorSecret) return false;
+          const secret = openSecret(user.twoFactorSecret);
+          return verifyTotp(secret, code, Date.now(), user.lastTotpCounter) !== null;
+        };
+        if (!await hasValidTwoFactorReauthentication(session.user, body, verifyPassword, currentCodeValid)) {
+          return sendJson(res, 401, { ok: false, error: "reauthentication_failed" }), true;
+        }
+      }
       const secret = createTotpSecret();
       await sqlRun("UPDATE users SET admin_totp_pending = ? WHERE id = ?", [sealSecret(secret), session.user.id]);
       const issuer = encodeURIComponent("Oracle Command Center");
@@ -326,6 +360,9 @@ export function createAdminSecurity(deps) {
     if (path === "/api/admin/v2/2fa/enable" && req.method === "POST") {
       const body = await readBody(req); const row = await sqlGet("SELECT admin_totp_pending FROM users WHERE id = ?", [session.user.id]);
       if (!row?.admin_totp_pending) return sendJson(res, 409, { ok: false, error: "two_factor_setup_missing" }), true;
+      if (session.user.twoFactorEnabled && !await hasValidTwoFactorReauthentication(session.user, body, verifyPassword, consumeTotp)) {
+        return sendJson(res, 401, { ok: false, error: "reauthentication_failed" }), true;
+      }
       const secret = openSecret(row.admin_totp_pending); const counter = verifyTotp(secret, body?.code);
       if (counter === null) return sendJson(res, 400, { ok: false, error: "invalid_two_factor_code" }), true;
       const codes = Array.from({ length: 10 }, () => `${randomBytes(2).toString("hex").toUpperCase()}-${randomBytes(2).toString("hex").toUpperCase()}`);

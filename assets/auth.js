@@ -227,7 +227,7 @@
       return;
     }
     dashboardUser = me.user;
-    document.querySelector("[data-user-greeting]").textContent = `Bienvenue ${me.user.name}. Ton espace Kronos est prêt.`;
+    document.querySelector("[data-user-greeting]").textContent = `Bienvenue ${me.user.name}. Ton espace Viceinté est prêt.`;
     const planLabel = String(me.user.plan || "free").toLowerCase() === "premium" ? "PREMIUM" : "GRATUIT";
     document.querySelector("[data-user-plan]").textContent = planLabel;
     const isPremium = String(me.user.plan || "").toLowerCase() === "premium";
@@ -460,7 +460,7 @@
     const steps = [
       { done: true, title: "Compte sécurisé", text: "Ta session membre est active et protégée.", action: null },
       { done: brokerDone, title: "Connecter le compte démo", text: brokerDone ? "Le broker est vérifié." : "Commence par un compte démo, sans risque réel.", action: "trading", label: "Ouvrir Trading" },
-      { done: robotDone, title: "Faire approuver le robot", text: robotDone ? "L’autorisation robot est active." : "Configure tes limites puis envoie la demande d’activation.", action: "robot", label: "Ouvrir Robot Kronos" },
+      { done: robotDone, title: "Faire approuver le robot", text: robotDone ? "L’autorisation robot est active." : "Configure tes limites puis envoie la demande d’activation.", action: "robot", label: "Ouvrir Robot Viceinté" },
       { done: pushDeviceReady, title: "Recevoir les alertes", text: pushDeviceReady ? "Les alertes mobiles sont actives sur cet appareil." : "Active les alertes et lance un test depuis la cloche.", action: "notifications", label: "Voir les notifications" },
     ];
     const completed = steps.filter((step) => step.done).length;
@@ -730,7 +730,7 @@
 
   // One browser only ever exposes one PushManager subscription per device, but it
   // carries several independently-toggled topics server-side (see
-  // /api/push/subscribe's topic param) -- "new_signal" (alerts the moment Kronos
+  // /api/push/subscribe's topic param) -- "new_signal" (alerts the moment Viceinté
   // detects a fresh high-confidence setup, not tied to a personal analysis) is
   // premium-only, "tp_sl" (one of your trades opened or closed) is open to everyone.
   async function initPush(isPremium) {
@@ -962,7 +962,7 @@
     });
   }
 
-  // Semi-automatic execution: Kronos only ever prepares an order ticket
+  // Semi-automatic execution: Viceinté only ever prepares an order ticket
   // (PENDING_CONFIRMATION) from an already-open analysis -- nothing reaches the
   // broker until the user picks a size and clicks "Confirmer et envoyer" below,
   // a separate explicit call to /api/trade/confirm. Premium-only.

@@ -144,6 +144,101 @@
       button.addEventListener("click", () => startCheckout(button));
     });
     followReturn();
+    loadMyLicences();
+  }
+
+  const ORDER_STATUS = { pending: "en attente de paiement", paid: "payée", review: "en vérification", failed: "échouée", cancelled: "annulée" };
+  const LICENCE_STATUS = { draft: "en préparation", delivered: "prête", disabled: "désactivée" };
+
+  function field(labelText, name, value, placeholder) {
+    const wrap = document.createElement("div");
+    const label = document.createElement("label");
+    label.textContent = labelText;
+    const input = document.createElement("input");
+    input.name = name;
+    input.value = value || "";
+    input.placeholder = placeholder || "";
+    input.inputMode = name === "whatsapp" ? "tel" : "numeric";
+    label.append(input);
+    wrap.append(label);
+    return { wrap, input };
+  }
+
+  function licenceCard(licence, onSaved) {
+    const card = document.createElement("div");
+    card.className = "smc-licence-card";
+    const title = document.createElement("strong");
+    title.textContent = "Licence Advanced SMC Suite";
+    const badge = document.createElement("span");
+    badge.className = "smc-status";
+    badge.textContent = LICENCE_STATUS[licence.status] || licence.status;
+    card.append(title, badge);
+    const info = document.createElement("p");
+    if (licence.status === "delivered") {
+      info.textContent = "Ta licence est prête. Tu la reçois sur WhatsApp, avec le guide d'installation.";
+    } else if (licence.status === "disabled") {
+      info.textContent = "Cette licence est désactivée. Contacte le support.";
+    } else if (licence.account1) {
+      info.textContent = "Comptes MT5 enregistrés. Ton fichier personnel est en préparation : tu le reçois sur WhatsApp.";
+    } else {
+      info.textContent = "Paiement reçu. Indique ton ou tes numéros de compte MT5 pour que ton fichier soit préparé.";
+    }
+    card.append(info);
+    if (licence.account1) {
+      const accounts = document.createElement("p");
+      accounts.textContent = `Comptes MT5 : ${licence.account1}${licence.account2 ? ` et ${licence.account2}` : ""}`;
+      card.append(accounts);
+    }
+    if (licence.status === "draft") {
+      const form = document.createElement("form");
+      const a1 = field("Compte MT5 n°1", "account1", licence.account1, "ex. 12345678");
+      const a2 = field("Compte MT5 n°2 (facultatif)", "account2", licence.account2, "");
+      const wa = field("Numéro WhatsApp", "whatsapp", licence.whatsapp, "+229 …");
+      const submit = document.createElement("button");
+      submit.type = "submit";
+      submit.className = "analysis-submit";
+      submit.textContent = licence.account1 ? "Mettre à jour mes comptes" : "Envoyer mes comptes";
+      const note = document.createElement("div");
+      note.setAttribute("role", "status");
+      form.append(a1.wrap, a2.wrap, wa.wrap, submit, note);
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        submit.disabled = true;
+        const { data } = await requestJson("/api/payments/my-licence/accounts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: licence.id, account1: a1.input.value.trim(), account2: a2.input.value.trim(), whatsapp: wa.input.value.trim() }),
+        });
+        submit.disabled = false;
+        if (data.ok) return onSaved();
+        const first = data.errors ? Object.values(data.errors)[0] : "";
+        note.textContent = first || data.message || "Enregistrement impossible. Réessaie.";
+      });
+      card.append(form);
+    }
+    return card;
+  }
+
+  async function loadMyLicences() {
+    const panel = document.querySelector("[data-my-licences]");
+    const list = document.querySelector("[data-my-licences-list]");
+    if (!panel || !list) return;
+    const { status, data } = await requestJson("/api/payments/my-orders");
+    if (status !== 200 || !data.ok) return;
+    const orders = (data.orders || []).filter((order) => order.product === "smc_license");
+    const licences = data.licences || [];
+    if (!orders.length && !licences.length) return;
+    list.replaceChildren();
+    licences.forEach((licence) => list.append(licenceCard(licence, loadMyLicences)));
+    orders.filter((order) => order.status !== "paid" || !licences.length).forEach((order) => {
+      const card = document.createElement("div");
+      card.className = "smc-licence-card";
+      const date = new Date(order.createdAt);
+      const when = Number.isNaN(date.getTime()) ? "" : ` du ${date.toLocaleDateString("fr-FR")}`;
+      card.textContent = `Commande ${order.id}${when} : ${ORDER_STATUS[order.status] || order.status}.`;
+      list.append(card);
+    });
+    panel.hidden = false;
   }
 
   if (promoButton && promoInput) {
@@ -190,7 +285,10 @@
       if (status === 401) return say("", true, loginLinks());
       const order = (data.orders || []).find((item) => item.id === orderId);
       if (order?.status === "paid") {
-        return say("Paiement confirmé. Ton accès est activé : merci !");
+        loadMyLicences();
+        return say(order.product === "smc_license"
+          ? "Paiement confirmé : merci ! Indique tes comptes MT5 dans « Mes commandes et ma licence » pour que ton fichier soit préparé."
+          : "Paiement confirmé. Ton accès est activé : merci !");
       }
       if (order && ["failed", "cancelled"].includes(order.status)) {
         return say("Ce paiement n'a pas abouti. Tu peux relancer une commande.", true);

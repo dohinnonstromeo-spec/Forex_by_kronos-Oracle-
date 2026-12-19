@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { pbkdf2Sync } from "node:crypto";
 import { adminPermissionForPath, roleHasPermission } from "../admin/permissions.mjs";
+import { adminClientIp, createAdminLoginRateLimiter, hasValidTwoFactorReauthentication } from "../admin/security.mjs";
 import { PASSWORD_ITERATIONS, hashPassword, passwordNeedsRehash, verifyPassword } from "../admin/passwords.mjs";
 import { totpCode, verifyTotp } from "../admin/totp.mjs";
 import { consumeRobotAdminAttempt, publicLastBrokerError, robotOpeningBlockReason } from "../admin/robot-safety.mjs";
@@ -15,10 +16,45 @@ test("admin permission map covers legacy admin endpoints and keeps support scope
   assert.equal(adminPermissionForPath("/api/admin/v2/media/slot"), "contenu");
   assert.equal(adminPermissionForPath("/api/admin/v2/themes"), "theme");
   assert.equal(adminPermissionForPath("/api/admin/v2/themes/activate"), "theme");
+  assert.equal(adminPermissionForPath("/api/admin/v2/overview"), "overview");
+  assert.equal(adminPermissionForPath("/api/admin/audit"), "equipe");
+  assert.equal(adminPermissionForPath("/api/admin/v2/backups"), "equipe");
+  assert.equal(adminPermissionForPath("/api/admin/mt5-licenses/config"), "licences_config");
   assert.equal(roleHasPermission("support", "membres", "GET"), true);
+  for (const role of ["support", "finance", "contenu"]) assert.equal(roleHasPermission(role, "overview", "GET"), true);
   assert.equal(roleHasPermission("support", "finance", "GET"), false);
-  assert.equal(roleHasPermission("lecture_seule", "finance", "GET"), true);
+  assert.equal(roleHasPermission("lecture_seule", "finance", "GET"), false);
   assert.equal(roleHasPermission("lecture_seule", "finance", "POST"), false);
+  assert.equal(roleHasPermission("lecture_seule", "overview", "GET"), true);
+  assert.equal(roleHasPermission("lecture_seule", "equipe", "GET"), false);
+  assert.equal(roleHasPermission("lecture_seule", "licences_config", "GET"), false);
+  assert.equal(roleHasPermission("lecture_seule", "self", "POST"), false);
+});
+
+test("admin login limiter caps one email across IP changes and ignores spoofed X-Forwarded-For", () => {
+  const limit = createAdminLoginRateLimiter();
+  const clientIp = adminClientIp({ headers: { "x-forwarded-for": "198.51.100.1" }, socket: { remoteAddress: "203.0.113.8" } });
+  assert.equal(clientIp, "203.0.113.8");
+  assert.equal(adminClientIp({ headers: { "x-forwarded-for": "198.51.100.2", "cf-connecting-ip": "192.0.2.4" }, socket: { remoteAddress: "203.0.113.8" } }), "192.0.2.4");
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    assert.equal(limit(`ip-email:198.51.100.${attempt + 1}:admin@example.test`, 8, 1000 + attempt), false);
+    assert.equal(limit("email:admin@example.test", 20, 1000 + attempt), false);
+  }
+  assert.equal(limit("email:admin@example.test", 20, 2000), true);
+  assert.equal(limit("email:other@example.test", 20, 2000), false);
+  limit.reset("email:admin@example.test");
+  assert.equal(limit("email:admin@example.test", 20, 2001), false);
+  assert.equal(limit("email:admin@example.test", 20, 15 * 60_000 + 1001), false);
+});
+
+test("2FA reconfiguration proof requires both current password and current TOTP", async () => {
+  const user = { passwordHash: "stored-hash" };
+  const checkPassword = (password, hash) => password === "correct-password" && hash === "stored-hash";
+  const checkCode = (_user, code) => code === "123456";
+  assert.equal(await hasValidTwoFactorReauthentication(user, {}, checkPassword, checkCode), false);
+  assert.equal(await hasValidTwoFactorReauthentication(user, { password: "wrong", currentCode: "123456" }, checkPassword, checkCode), false);
+  assert.equal(await hasValidTwoFactorReauthentication(user, { password: "correct-password", currentCode: "000000" }, checkPassword, checkCode), false);
+  assert.equal(await hasValidTwoFactorReauthentication(user, { password: "correct-password", currentCode: "123456" }, checkPassword, checkCode), true);
 });
 
 test("TOTP follows RFC 6238 and rejects replayed counters", () => {
