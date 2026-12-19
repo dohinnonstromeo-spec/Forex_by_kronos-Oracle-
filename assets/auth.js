@@ -199,8 +199,8 @@
     const loginLinks = document.querySelectorAll("[data-nav-login]");
     const dashboardLinks = document.querySelectorAll("[data-nav-dashboard]");
     const trialLinks = document.querySelectorAll("[data-cta-trial]");
-    const paymentStatus = document.querySelectorAll("[data-payment-status]");
-    const paymentForms = document.querySelectorAll("[data-payment-form]");
+    const paymentStatus = document.querySelectorAll("[data-premium-status]");
+    const paymentForms = document.querySelectorAll("[data-premium-form]");
     const pricingLinks = document.querySelectorAll("[data-nav-pricing]");
     const signupLinks = document.querySelectorAll("[data-nav-signup]");
     if (!loginLinks.length && !dashboardLinks.length && !trialLinks.length && !paymentStatus.length && !paymentForms.length && !pricingLinks.length && !signupLinks.length) return;

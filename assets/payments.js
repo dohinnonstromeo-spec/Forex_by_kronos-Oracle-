@@ -5,7 +5,6 @@
 //                      et l'admin active l'accès après vérification.
 (() => {
   const buttons = Array.from(document.querySelectorAll("[data-checkout-product]"));
-  if (!buttons.length) return;
   const messageBox = document.querySelector("[data-checkout-message]");
   const legacy = document.querySelectorAll("[data-legacy-payment]");
   const checkoutBlocks = document.querySelectorAll("[data-checkout-block]");
@@ -197,6 +196,8 @@
   }
 
   async function init() {
+    // Show existing licences even when no payment provider is configured.
+    loadMyLicences();
     const [configResult, catalogResult] = await Promise.all([
       requestJson("/api/payments/config"),
       requestJson("/api/catalog"),
@@ -215,7 +216,7 @@
     const reference = new URLSearchParams(window.location.search).get("ref");
     if (reference && trackingPanel) {
       trackingRef = reference;
-      document.querySelectorAll("[data-payment-form]").forEach((node) => { node.hidden = true; });
+      document.querySelectorAll("[data-checkout-block]").forEach((node) => { node.hidden = true; });
       trackingPanel.hidden = false;
       await refreshTracking();
       return;
@@ -239,7 +240,6 @@
       button.addEventListener("click", () => startCheckout(button));
     });
     followReturn();
-    loadMyLicences();
     const params = new URLSearchParams(window.location.search);
     const requestedProduct = params.get("checkout");
     let rememberedProduct = "";
@@ -409,8 +409,18 @@
     if (status !== 200 || !data.ok) return;
     const orders = (data.orders || []).filter((order) => order.product === "smc_license");
     const licences = data.licences || [];
-    if (!orders.length && !licences.length) return;
     list.replaceChildren();
+    if (!orders.length && !licences.length) {
+      const empty = document.createElement("p");
+      empty.append("Aucune licence pour l'instant. ");
+      const link = document.createElement("a");
+      link.href = "/indicateur-smc#licence";
+      link.textContent = "Découvrir et acheter la licence MT5";
+      empty.append(link);
+      list.append(empty);
+      panel.hidden = false;
+      return;
+    }
     licences.forEach((licence) => list.append(licenceCard(licence, loadMyLicences)));
     orders.filter((order) => order.status !== "paid" || !licences.length).forEach((order) => {
       const card = document.createElement("div");
@@ -480,5 +490,6 @@
     say("Paiement en cours de vérification. Si l'accès n'est pas actif d'ici quelques minutes, contacte-nous avec ton numéro de commande : " + orderId);
   }
 
-  init();
+  if (buttons.length) init();
+  else loadMyLicences();
 })();

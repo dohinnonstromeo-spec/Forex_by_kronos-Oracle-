@@ -163,8 +163,8 @@
           <article class="dashboard-card">
             <span data-icon="user">Formule actuelle</span>
             <strong data-user-plan>Free</strong>
-            <p data-payment-status hidden data-cms="dashboard.card.premium_active">Accès premium actif — aucun quota, aucun paiement à refaire.</p>
-            <div data-payment-form>
+            <p data-premium-status hidden data-cms="dashboard.card.premium_active">Accès premium actif — aucun quota, aucun paiement à refaire.</p>
+            <div data-premium-form>
               <p data-cms="dashboard.card.premium_pending">Les quotas premium seront activés quand le paiement sera connecté.</p>
               <a class="payment-method-button" href="/paiement" data-cms="pricing.premium.cta">S'abonner maintenant</a>
             </div>
@@ -180,6 +180,11 @@
             <strong data-performance-label>Calcul en cours...</strong>
             <p data-cms="dashboard.card.precision_desc">Précision calculée uniquement sur les résultats clôturés (TP/SL). Les analyses bloquées, ouvertes et la couverture sont affichées séparément pour éviter de masquer le filtrage.</p>
           </article>
+        </section>
+
+        <section class="dashboard-card smc-licences" data-my-licences hidden aria-labelledby="my-licences-title">
+          <h2 id="my-licences-title">Mes licences MT5</h2>
+          <div data-my-licences-list></div>
         </section>
 
         <section class="dashboard-panel">
@@ -487,6 +492,7 @@
   <script src="/assets/oracle-icons.js" defer></script>
   <script src="/assets/oracle-tabs.js" defer></script>
   <script src="/assets/auth.js" defer></script>
+  <script src="/assets/payments.js?v=20261220-1" defer></script>
   <script src="/assets/oracle-chatbot.js" defer></script>
   <script src="/assets/site-content.js" defer></script>
   <script src="/assets/nav-active.js" defer></script>

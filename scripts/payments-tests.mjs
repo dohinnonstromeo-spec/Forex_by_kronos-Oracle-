@@ -6,6 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { createPaymentRoutes, PAYMENT_SCHEMA_STATEMENTS, resolveProducts } from "../payments.mjs";
 import { computeWebhookSignature, resolvePaymentProvider, verifyHmacSignature } from "../payment-providers.mjs";
@@ -81,7 +82,7 @@ function setup(envOverrides = {}, { loggedIn = true, admin = true } = {}) {
   db.prepare("INSERT INTO users (id,name,email) VALUES (?,?,?)").run("u2", "Autre Test", "autre@test.dev");
   PAYMENT_SCHEMA_STATEMENTS.forEach((statement) => db.exec(statement));
   const premiumCalls = [];
-  const state = { body: {}, loggedIn, userId: "u1", userEmail: "ama@test.dev", admin, audit: [], adminAuthStatus: 403, blockAdminFinance: false };
+  const state = { body: {}, loggedIn, userId: "u1", userEmail: "ama@test.dev", plan: "free", role: "user", admin, audit: [], adminAuthStatus: 403, blockAdminFinance: false };
   const routes = createPaymentRoutes({
     env: envOverrides,
     sqlRun: async (sql, params = []) => db.prepare(sql).run(...params),
@@ -106,7 +107,7 @@ function setup(envOverrides = {}, { loggedIn = true, admin = true } = {}) {
     sendJson: (res, status, data) => { res.status = status; res.body = data; },
     readBody: async () => state.body,
     requireAdmin: async () => (state.admin ? { ok: true, user: { id: "admin1", email: "admin@test.dev" } } : { ok: false, status: state.adminAuthStatus, error: "admin_required" }),
-    currentSession: async () => (state.loggedIn ? { user: { id: state.userId, name: state.userId === "u1" ? "Ama Test" : "Autre Test", email: state.userEmail } } : null),
+    currentSession: async () => (state.loggedIn ? { user: { id: state.userId, name: state.userId === "u1" ? "Ama Test" : "Autre Test", email: state.userEmail, plan: state.plan, role: state.role } } : null),
     activatePremium: async (userId, days, source) => { premiumCalls.push({ userId, days, source }); },
     publicOrigin: () => "https://site.test",
     logAdminAction: async (_req, _admin, action, target, detail) => { state.audit.push({ action, target, detail }); },
@@ -130,6 +131,45 @@ test("checkout : refuse sans connexion et produit inconnu", async () => {
   assert.equal((await call("POST", "/api/payments/checkout", { body: { product: "smc_license" } })).res.status, 401);
   state.loggedIn = true;
   assert.equal((await call("POST", "/api/payments/checkout", { body: { product: "inconnu" } })).res.status, 400);
+});
+
+test("licence SMC distincte du Premium : free, premium illimité et admin peuvent commander", async () => {
+  for (const account of [
+    { plan: "free", role: "user" },
+    { plan: "premium", role: "user" },
+    { plan: "free", role: "admin" },
+  ]) {
+    const ctx = setup({ PAYMENT_PROVIDER: "ikeepay_inline", IKEEPAY_PUBLIC_KEY: "pk_public_test" });
+    ctx.state.plan = account.plan;
+    ctx.state.role = account.role;
+    const { res } = await ctx.call("POST", "/api/payments/checkout", { body: { product: "smc_license" } });
+    assert.equal(res.status, 200, `${account.plan}/${account.role} should order the separate SMC product`);
+    assert.equal(ctx.db.prepare("SELECT product FROM payment_orders WHERE id=?").get(res.body.ref).product, "smc_license");
+  }
+});
+
+test("licences : celles créées par l'admin sont liées au membre et visibles dans my-orders", async () => {
+  const ctx = setup();
+  const created = await ctx.call("POST", "/api/admin/mt5-licenses", { body: {
+    userEmail: "Ama@Test.dev", customerName: "Ama Test", whatsapp: "+229 01 97 96 10 67",
+    account1: "123456", account2: "654321", expiresOn: "2027-06-30", status: "delivered",
+  } });
+  assert.equal(created.res.status, 200);
+  const mine = await ctx.call("GET", "/api/payments/my-orders");
+  assert.equal(mine.res.status, 200);
+  assert.ok(mine.res.body.licences.some((licence) => licence.id === created.res.body.id));
+});
+
+test("licence UI : indicateur sans état Premium et panneau chargé indépendamment de la config paiement", () => {
+  const indicator = readFileSync(new URL("../indicateur-smc.html", import.meta.url), "utf8");
+  const dashboard = readFileSync(new URL("../dashboard.html", import.meta.url), "utf8");
+  const script = readFileSync(new URL("../assets/payments.js", import.meta.url), "utf8");
+  assert.doesNotMatch(indicator, /data-premium-(?:form|status)/);
+  assert.match(dashboard, /data-my-licences-list/);
+  assert.match(dashboard, /assets\/payments\.js/);
+  assert.ok(script.indexOf("loadMyLicences();") < script.indexOf("if (!config.ok || !config.configured)"));
+  assert.match(script, /if \(buttons\.length\) init\(\);\s*else loadMyLicences\(\);/);
+  assert.match(script, /Aucune licence pour l'instant/);
 });
 
 test("iKeePay inline checkout returns the public checkout URL and creates no order without its public key", async () => {
