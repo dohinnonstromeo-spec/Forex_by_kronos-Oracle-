@@ -21,7 +21,7 @@
     // The public news feed is already rendered by home-market-effects.js. Do not
     // call the paid /api/news-summary endpoint for every visible row: it added
     // decorative Groq requests and six avoidable quota/database writes per page.
-    await updatePrices();
+    scheduleVisiblePoll(updatePrices, 60000);
     scheduleVisiblePoll(updateCountdowns, 1000);
   }
 
@@ -166,7 +166,7 @@
     if (!holder) return;
     const changePercent = (((current - previous) / previous) * 100).toFixed(2);
     const data = await postJson("/api/comment", { pair: symbol, previous, current, changePercent });
-    const text = data?.comment || "Momentum confirmé par Kronos.";
+    const text = data?.comment || "Momentum confirmé par Viceinté.";
     let comment = holder.querySelector(".kronos-type");
     if (!comment) {
       comment = document.createElement("div");
@@ -279,7 +279,7 @@
         <span data-kronos-status class="kronos-status ${suspended ? "danger" : ""}">${suspended ? "ANALYSE SUSPENDUE" : (score < 40 ? "SIGNAL FAIBLIT" : "LIVE")}</span>
       </div>
       ${suspended ? suspendedMetrics(signal) : activeMetrics(signal, score)}
-      <p class="mt-3 text-xs text-muted-foreground">${escapeHtml(signal.raison || "Signal généré par Kronos.")}</p>
+      <p class="mt-3 text-xs text-muted-foreground">${escapeHtml(signal.raison || "Signal généré par Viceinté.")}</p>
       <div class="mt-4 flex items-center justify-between border-t border-border pt-3 text-[10px] uppercase tracking-widest text-muted-foreground">
         <div class="flex gap-1"><span class="rounded border border-amber-neon/30 px-1.5 py-0.5 text-amber-neon">${escapeHtml(signal.technique || "SMC")}</span></div>
         ${suspended ? "" : `<button type="button" class="font-medium text-foreground hover:text-amber-neon" data-share-signal="${escapeAttr(shareText(signal))}">Partager →</button>`}
@@ -327,11 +327,11 @@
     const generated = state.generatedAt ? Math.max(0, Math.floor((Date.now() - state.generatedAt.getTime()) / 60000)) : 0;
 
     document.querySelectorAll(".kronos-generated").forEach((el) => {
-      el.textContent = `⚡ Généré par Kronos il y a ${generated}min · prochain signal ${minutes}:${seconds}`;
+      el.textContent = `⚡ Généré par Viceinté il y a ${generated}min · prochain signal ${minutes}:${seconds}`;
     });
 
     [...document.querySelectorAll(".glass.rounded-full")]
-      .filter((el) => el.textContent.includes("Prochain signal Kronos"))
+      .filter((el) => el.textContent.includes("Prochain signal Viceinté"))
       .forEach((el) => {
         const span = el.querySelector(".text-amber-neon");
         if (span) span.textContent = `${minutes}:${seconds}`;

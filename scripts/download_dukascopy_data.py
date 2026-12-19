@@ -1,5 +1,5 @@
 """
-Téléchargeur de données historiques M1 (minute) pour Kronos / Oracle Forex
+Téléchargeur de données historiques M1 (minute) pour Viceinté / Oracle Forex
 Source : Dukascopy Bank SA (gratuit, sans clé API)
 
 Installation (à faire une seule fois, en local, dans le venv) :

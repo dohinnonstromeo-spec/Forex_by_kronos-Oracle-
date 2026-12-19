@@ -1,7 +1,7 @@
 {
   "name": "Oracle Forex",
   "short_name": "Oracle Forex",
-  "description": "Analyses IA Kronos, signaux et suivi de performance.",
+  "description": "Analyses IA Viceinté, signaux et suivi de performance.",
   "start_url": "/dashboard",
   "display": "standalone",
   "background_color": "#0a0e1a",

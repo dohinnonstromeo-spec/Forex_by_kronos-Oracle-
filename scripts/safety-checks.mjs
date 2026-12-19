@@ -860,7 +860,7 @@ function requestOriginForTest(req, runtimeEnv = {}, runtimePort = 4174) {
       // Production fallback below remains safe when configuration is invalid.
     }
   }
-  if (runtimeEnv.NODE_ENV === "production") return "https://forex-by-kronos-oracle.onrender.com";
+  if (runtimeEnv.NODE_ENV === "production") return "https://viceinte-oracle.onrender.com";
   const forwardedProto = String(req?.headers?.["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
   const protocol = forwardedProto === "https" || runtimeEnv.NODE_ENV === "production" ? "https" : "http";
   const candidateHost = String(req?.headers?.host || ("127.0.0.1:" + runtimePort));
@@ -870,7 +870,7 @@ function requestOriginForTest(req, runtimeEnv = {}, runtimePort = 4174) {
 
 check(
   "production ignores an attacker-controlled Host header",
-  requestOriginForTest({ headers: { host: "evil.example/reset" } }, { NODE_ENV: "production" }) === "https://forex-by-kronos-oracle.onrender.com",
+  requestOriginForTest({ headers: { host: "evil.example/reset" } }, { NODE_ENV: "production" }) === "https://viceinte-oracle.onrender.com",
 );
 check(
   "configured PUBLIC_ORIGIN wins over request headers",
@@ -878,7 +878,7 @@ check(
 );
 check(
   "invalid production PUBLIC_ORIGIN still falls back to the safe canonical origin",
-  requestOriginForTest({ headers: { host: "evil.example" } }, { NODE_ENV: "production", PUBLIC_ORIGIN: "javascript:alert(1)" }) === "https://forex-by-kronos-oracle.onrender.com",
+  requestOriginForTest({ headers: { host: "evil.example" } }, { NODE_ENV: "production", PUBLIC_ORIGIN: "javascript:alert(1)" }) === "https://viceinte-oracle.onrender.com",
 );
 check(
   "development keeps a valid local Host for reset-link testing",
@@ -984,15 +984,17 @@ check(
   (() => {
     const start = serverSource.indexOf('url.pathname === "/api/dashboard/status"');
     const responseStart = serverSource.indexOf('sendJson(res, 200, {', start);
-    const responseEnd = serverSource.indexOf('});\n    } catch', responseStart);
-    const response = start >= 0 && responseStart > start && responseEnd > responseStart
-      ? serverSource.slice(responseStart, responseEnd)
+    const responseTail = serverSource.slice(responseStart);
+    const responseEndMatch = /\}\);\r?\n\s*\} catch/.exec(responseTail);
+    const response = start >= 0 && responseStart > start && responseEndMatch
+      ? responseTail.slice(0, responseEndMatch.index)
       : "";
     return response.includes('database: { status: "operational"')
       && serverSource.includes('latestPriceRuntimeStatus()')
       && serverSource.includes('schedulerRuntimeStatus')
       && !response.includes('broker_demo_token')
-      && !response.includes('broker_live_token');
+      && !response.includes('broker_live_token')
+      && !/\b(?:password|secret|(?:broker_)?(?:access|refresh)?_?token|account_?id)\s*:/i.test(response);
   })(),
 );
 check(
@@ -1014,7 +1016,7 @@ check(
   'trade order loading preserves demo/live broker configuration and releases its lock',
   authClientSource.includes('Boolean(data?.brokerConfigured?.demo)')
     && authClientSource.includes('Boolean(data?.brokerConfigured?.live)')
-    && authClientSource.includes('finally {\n      tradeOrdersRefreshInFlight = false;')
+    && /finally\s*\{\s*tradeOrdersRefreshInFlight = false;/.test(authClientSource)
     && !authClientSource.includes('renderTradeOrders(data?.orders || [], Boolean(data?.brokerConfigured))'),
 );
 check(

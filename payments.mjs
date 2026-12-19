@@ -320,7 +320,7 @@ export function createPaymentRoutes(deps) {
         order,
         product,
         user: session.user,
-        returnUrl: `${origin}/paiement?commande=${encodeURIComponent(order.id)}`,
+        returnUrl: `${origin}${product.kind === "smc_license" ? "/indicateur-smc" : "/paiement"}?commande=${encodeURIComponent(order.id)}`,
         callbackUrl: `${origin}/api/payments/webhook`,
       });
       if (provider.mode === "redirect") {
@@ -335,7 +335,7 @@ export function createPaymentRoutes(deps) {
     }
   }
 
-  async function handleWebhook(req, res) {
+  async function handleWebhook(req, res, url) {
     const provider = getProvider();
     if (provider.mode === "manual") return sendJson(res, 404, { ok: false, error: "webhook_disabled" });
     let rawBody;
@@ -346,12 +346,12 @@ export function createPaymentRoutes(deps) {
     }
     let verified;
     try {
-      verified = await provider.verifyWebhook({ headers: req.headers, rawBody });
+      verified = await provider.verifyWebhook({ headers: req.headers, rawBody, query: url?.searchParams });
     } catch {
       return sendJson(res, 400, { ok: false, error: "invalid_webhook" });
     }
     if (!verified.ok) {
-      const status = verified.error === "invalid_signature" ? 401 : 400;
+      const status = ["invalid_signature", "invalid_token"].includes(verified.error) ? 401 : 400;
       return sendJson(res, status, { ok: false, error: verified.error || "invalid_webhook" });
     }
     const order = await sqlGet("SELECT * FROM payment_orders WHERE id = ?", [verified.orderId]);
@@ -398,6 +398,41 @@ export function createPaymentRoutes(deps) {
       [session.user.id],
     );
     return sendJson(res, 200, { ok: true, orders: orders.map(publicOrder), licences: licences.map(publicLicence) });
+  }
+
+  // Le client renseigne lui-même ses comptes MT5 depuis son compte, après paiement.
+  // La licence reste « draft » : l'admin prépare le fichier puis la passe en « delivered ».
+  async function handleMyLicenceAccounts(req, res) {
+    const session = await deps.currentSession(req);
+    if (!session?.user) return sendJson(res, 401, { ok: false, error: "login_required" });
+    const body = await deps.readBody(req);
+    const id = String(body?.id || "");
+    const licence = id ? await sqlGet("SELECT * FROM mt5_licenses WHERE id = ? AND user_id = ?", [id, session.user.id]) : null;
+    if (!licence) return sendJson(res, 404, { ok: false, error: "licence_not_found" });
+    if (licence.status !== "draft") {
+      return sendJson(res, 409, { ok: false, error: "licence_locked", message: "Cette licence est déjà préparée. Contacte le support pour la modifier." });
+    }
+    const checked = validateLicenceInput(
+      {
+        customerName: licence.customer_name,
+        whatsapp: body?.whatsapp ?? licence.whatsapp,
+        account1: body?.account1,
+        account2: body?.account2,
+        expiresOn: licence.expires_on || "",
+        status: "draft",
+      },
+      {},
+    );
+    if (!checked.ok) return sendJson(res, 400, { ok: false, error: "invalid_licence", errors: checked.errors });
+    if (!checked.value.account1) {
+      return sendJson(res, 400, { ok: false, error: "invalid_licence", errors: { account1: "Indique au moins un numéro de compte MT5." } });
+    }
+    const v = checked.value;
+    await sqlRun(
+      "UPDATE mt5_licenses SET whatsapp = ?, account_1 = ?, account_2 = ?, updated_at = ? WHERE id = ? AND user_id = ? AND status = 'draft'",
+      [v.whatsapp, v.account1, v.account2, nowIso(), licence.id, session.user.id],
+    );
+    return sendJson(res, 200, { ok: true });
   }
 
   async function handleAdminOrders(req, res, url) {
@@ -543,12 +578,17 @@ export function createPaymentRoutes(deps) {
     }
     if (path === "/api/payments/webhook") {
       if (method !== "POST") return notAllowed(), true;
-      await handleWebhook(req, res);
+      await handleWebhook(req, res, url);
       return true;
     }
     if (path === "/api/payments/my-orders") {
       if (method !== "GET") return notAllowed(), true;
       await handleMyOrders(req, res);
+      return true;
+    }
+    if (path === "/api/payments/my-licence/accounts") {
+      if (method !== "POST") return notAllowed(), true;
+      await handleMyLicenceAccounts(req, res);
       return true;
     }
     if (path === "/api/admin/orders") {

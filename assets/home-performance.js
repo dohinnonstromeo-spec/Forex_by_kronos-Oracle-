@@ -59,7 +59,7 @@
     renderRecent(panel, data);
   }
 
-  // Winrate is not the number that determines whether Kronos is profitable
+  // Winrate is not the number that determines whether Viceinté is profitable
   // (see scripts/backtest.mjs: 38.6% winrate, +0.048R expectancy, still
   // net positive) -- expectancy (R moyen) leads here, winrate is secondary.
   function renderStats(panel, data) {
@@ -68,7 +68,7 @@
     const n = Number(data.closedAnalyses || 0);
     const confidenceLabel = data.precisionConfidenceLabel || "aucune donnée";
     if (!n) {
-      grid.innerHTML = statCell("Aucune donnée pour l'instant: Kronos n'a pas encore de signal clôturé à mesurer.");
+      grid.innerHTML = statCell("Aucune donnée pour l'instant: Viceinté n'a pas encore de signal clôturé à mesurer.");
       return;
     }
     const avgR = Number.isFinite(data.avgR) ? data.avgR : null;

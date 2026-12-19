@@ -22,7 +22,7 @@
         <header class="oracle-chat-head">
           <div class="oracle-chat-head-row">
             <div>
-              <div class="oracle-chat-title">ChatBot Kronos</div>
+              <div class="oracle-chat-title">ChatBot Viceinté</div>
               <div class="oracle-chat-subtitle">Groq texte · Gemini vision · Auto-technique · 2 graphiques max</div>
               <div class="oracle-chat-status"><span class="oracle-chat-dot"></span><span data-chat-status>En ligne</span></div>
             </div>
