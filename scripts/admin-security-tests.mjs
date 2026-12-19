@@ -9,6 +9,7 @@ test("admin permission map covers legacy admin endpoints and keeps support scope
   assert.equal(adminPermissionForPath("/api/admin/grant-premium"), "membres");
   assert.equal(adminPermissionForPath("/api/admin/auto-trade/authorize-live"), "robot_live");
   assert.equal(adminPermissionForPath("/api/admin/mt5-licenses"), "licences");
+  assert.equal(adminPermissionForPath("/api/admin/v2/finance/summary"), "finance");
   assert.equal(adminPermissionForPath("/api/admin/v2/media"), "contenu");
   assert.equal(adminPermissionForPath("/api/admin/v2/media/slot"), "contenu");
   assert.equal(adminPermissionForPath("/api/admin/v2/themes"), "theme");

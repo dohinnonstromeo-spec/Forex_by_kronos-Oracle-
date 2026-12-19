@@ -22,6 +22,7 @@ export const ADMIN_ROLES = Object.freeze({
 export function adminPermissionForPath(pathname) {
   if (["/api/admin/login", "/api/admin/login/2fa", "/api/admin/logout", "/api/admin/invite/accept"].includes(pathname)) return null;
   if (pathname === "/api/admin/v2/overview" || pathname === "/api/admin/audit") return "overview";
+  if (pathname === "/api/admin/v2/finance/summary") return "finance";
   if (/^\/api\/admin\/v2\/catalog(?:\/|$)/.test(pathname)) return "finance";
   if (/^\/api\/admin\/v2\/media(?:\/|$)/.test(pathname)) return "contenu";
   if (/^\/api\/admin\/v2\/themes(?:\/|$)/.test(pathname)) return "theme";

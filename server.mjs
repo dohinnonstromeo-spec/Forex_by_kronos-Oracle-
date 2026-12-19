@@ -1641,6 +1641,7 @@ function startRateLimitMapSweeper() {
       await sqlRun(`DELETE FROM rate_limit_attempts WHERE kind = 'login' AND first_attempt_at < ?`, [loginCutoff]);
       await sqlRun(`DELETE FROM rate_limit_attempts WHERE kind = 'signup' AND first_attempt_at < ?`, [signupCutoff]);
       await sqlRun(`DELETE FROM rate_limit_attempts WHERE kind = 'promo-check' AND first_attempt_at < ?`, [promoCutoff]);
+      await sqlRun(`DELETE FROM rate_limit_attempts WHERE kind IN ('admin-finance-read', 'admin-finance-write') AND first_attempt_at < ?`, [promoCutoff]);
       const today = new Date().toISOString().slice(0, 10);
       await sqlRun(`DELETE FROM anonymous_usage WHERE date <> ?`, [today]);
       // recentLogs (logOnce's throttle map) grows slowly but permanently otherwise --
@@ -2922,6 +2923,15 @@ const handlePaymentRoute = createPaymentRoutes({
     const windowMs = 10 * 60 * 1000;
     const entry = await incrementRateLimitEntry("promo-check", clientFingerprint(req), windowMs);
     return { ok: entry.count <= 8, retryAfterSeconds: Math.max(1, Math.ceil((entry.firstAttemptAt + windowMs - Date.now()) / 1000)) };
+  },
+  consumeAdminFinanceAttempt: async (req, admin) => {
+    const write = !["GET", "HEAD", "OPTIONS"].includes(String(req.method || "GET").toUpperCase());
+    const kind = write ? "admin-finance-write" : "admin-finance-read";
+    const windowMs = 60_000;
+    const key = `${clientFingerprint(req)}:${String(admin.user?.id || admin.user?.email || admin.via || "admin").slice(0, 160)}`;
+    const entry = await incrementRateLimitEntry(kind, key, windowMs);
+    const max = write ? 30 : 120;
+    return { ok: entry.count <= max, retryAfterSeconds: Math.max(1, Math.ceil((entry.firstAttemptAt + windowMs - Date.now()) / 1000)) };
   },
   sendJson,
   readBody,

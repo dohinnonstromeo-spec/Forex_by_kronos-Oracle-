@@ -245,6 +245,7 @@ export function createPaymentRoutes(deps) {
   let productCacheUntil = 0;
   let seedPromise = null;
   const promoFallbackLimits = new Map();
+  const adminFinanceFallbackLimits = new Map();
 
   async function ensureCatalogSeed() {
     if (seedPromise) return seedPromise;
@@ -285,6 +286,39 @@ export function createPaymentRoutes(deps) {
     await sqlRun("BEGIN IMMEDIATE");
     try { const result = await work({ run: sqlRun, get: sqlGet, all: sqlAll }); await sqlRun("COMMIT"); return result; }
     catch (error) { try { await sqlRun("ROLLBACK"); } catch {} throw error; }
+  }
+
+  function encodeOrderCursor(row) {
+    return Buffer.from(JSON.stringify({ createdAt: row.created_at, id: row.id }), "utf8").toString("base64url");
+  }
+
+  function decodeOrderCursor(value) {
+    if (typeof value !== "string" || value.length > 512 || !/^[A-Za-z0-9_-]+$/.test(value)) return null;
+    try {
+      const parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
+      const createdAt = typeof parsed.createdAt === "string" ? parsed.createdAt : "";
+      const id = typeof parsed.id === "string" ? parsed.id : "";
+      if (!Number.isFinite(Date.parse(createdAt)) || !id || id.length > 128 || /[\u0000-\u001f]/.test(id)) return null;
+      return { createdAt, id };
+    } catch { return null; }
+  }
+
+  function orderAuditSummary(row) {
+    if (!row) return null;
+    return { id: row.id, status: row.status, amount: Number(row.amount), currency: row.currency, provider: row.provider, paidAt: row.paid_at || null, fulfilledAt: row.fulfilled_at || null };
+  }
+
+  function licenceAuditSummary(row) {
+    if (!row) return null;
+    return {
+      id: row.id, orderId: row.order_id || null, userEmail: row.user_email || null,
+      customerName: row.customer_name, accountCount: [row.account_1, row.account_2].filter(Boolean).length,
+      expiresOn: row.expires_on || null, status: row.status,
+    };
+  }
+
+  async function logAdminAction(req, admin, action, target, before, after) {
+    await deps.logAdminAction?.(req, admin, action, target, { before: before ?? null, after: after ?? null });
   }
 
   async function applyPromotion(product, promo) {
@@ -382,6 +416,22 @@ export function createPaymentRoutes(deps) {
     const admin = await deps.requireAdmin(req);
     if (!admin.ok) {
       sendJson(res, admin.status, admin);
+      return false;
+    }
+    const now = Date.now();
+    let rate;
+    if (typeof deps.consumeAdminFinanceAttempt === "function") rate = await deps.consumeAdminFinanceAttempt(req, admin);
+    else {
+      const ip = String(req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim().slice(0, 64);
+      const key = `${ip}:${admin.user?.id || admin.user?.email || admin.via || "admin"}`;
+      let entry = adminFinanceFallbackLimits.get(key);
+      if (!entry || now - entry.startedAt >= 60_000) entry = { startedAt: now, count: 0 };
+      entry.count += 1; adminFinanceFallbackLimits.set(key, entry);
+      if (adminFinanceFallbackLimits.size > 5000) for (const [k, value] of adminFinanceFallbackLimits) if (now - value.startedAt >= 60_000) adminFinanceFallbackLimits.delete(k);
+      rate = { ok: entry.count <= 120, retryAfterSeconds: Math.max(1, Math.ceil((entry.startedAt + 60_000 - now) / 1000)) };
+    }
+    if (!rate?.ok) {
+      sendJson(res, 429, { ok: false, error: "admin_finance_rate_limited", retryAfterSeconds: Number(rate?.retryAfterSeconds) || 60 });
       return false;
     }
     return admin;
@@ -542,34 +592,80 @@ export function createPaymentRoutes(deps) {
   async function handleAdminOrders(req, res, url) {
     if (!(await adminGuard(req, res))) return;
     const status = String(url.searchParams.get("status") || "").trim();
-    const where = ["pending", "paid", "review", "failed", "cancelled"].includes(status) ? "WHERE o.status = ?" : "";
+    const hasPagination = url.searchParams.has("limit") || url.searchParams.has("before");
+    const limitRaw = url.searchParams.get("limit");
+    const limit = limitRaw === null ? 200 : Number(limitRaw);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) return sendJson(res, 400, { ok: false, error: "invalid_limit" });
+    const beforeRaw = url.searchParams.get("before");
+    const cursor = beforeRaw === null ? null : decodeOrderCursor(beforeRaw);
+    if (beforeRaw !== null && !cursor) return sendJson(res, 400, { ok: false, error: "invalid_cursor" });
+    const conditions = [];
+    const params = [];
+    if (["pending", "paid", "review", "failed", "cancelled"].includes(status)) { conditions.push("o.status = ?"); params.push(status); }
+    if (cursor) { conditions.push("(o.created_at < ? OR (o.created_at = ? AND o.id < ?))"); params.push(cursor.createdAt, cursor.createdAt, cursor.id); }
     const rows = await sqlAll(
       `SELECT o.*, u.email AS user_email, u.name AS user_name FROM payment_orders o
-       LEFT JOIN users u ON u.id = o.user_id ${where} ORDER BY o.created_at DESC LIMIT 200`,
-      where ? [status] : [],
+       LEFT JOIN users u ON u.id = o.user_id ${conditions.length ? `WHERE ${conditions.join(" AND ")}` : ""} ORDER BY o.created_at DESC, o.id DESC LIMIT ?`,
+      [...params, limit + 1],
     );
-    return sendJson(res, 200, {
+    const hasMore = rows.length > limit;
+    const page = rows.slice(0, limit);
+    const payload = {
       ok: true,
-      orders: rows.map((row) => ({ ...publicOrder(row), userEmail: row.user_email || null, userName: row.user_name || null, meta: parseMeta(row.meta) })),
-    });
+      orders: page.map((row) => ({ ...publicOrder(row), userEmail: row.user_email || null, userName: row.user_name || null, meta: parseMeta(row.meta) })),
+    };
+    if (hasPagination) payload.nextBefore = hasMore && page.length ? encodeOrderCursor(page.at(-1)) : null;
+    return sendJson(res, 200, payload);
   }
 
   async function handleAdminOrderAction(req, res, action) {
-    if (!(await adminGuard(req, res))) return;
+    const admin = await adminGuard(req, res);
+    if (!admin) return;
     const body = await deps.readBody(req);
     const orderId = String(body?.orderId || "");
     if (!orderId) return sendJson(res, 400, { ok: false, error: "order_required" });
     if (action === "mark-paid") {
       try {
-        const result = await markPaidAndFulfil(orderId);
-        return sendJson(res, result.ok ? 200 : result.status || 409, result);
+        const before = await sqlGet("SELECT * FROM payment_orders WHERE id = ?", [orderId]);
+        if (!before) return sendJson(res, 404, { ok: false, error: "order_not_found" });
+        if (!["pending", "review"].includes(before.status)) return sendJson(res, 409, { ok: false, error: "order_not_payable", orderStatus: before.status });
+        const confirmedAt = nowIso();
+        const confirmedBy = admin.user?.email || (admin.via === "token" ? "ADMIN_TOKEN (secours)" : "admin");
+        const meta = { ...parseMeta(before.meta), manualConfirmation: { confirmedAt, confirmedBy } };
+        const update = await sqlRun("UPDATE payment_orders SET status = 'paid', paid_at = ?, updated_at = ?, meta = ? WHERE id = ? AND status IN ('pending', 'review')", [confirmedAt, confirmedAt, JSON.stringify(meta), orderId]);
+        if (!changed(update)) return sendJson(res, 409, { ok: false, error: "order_not_payable" });
+        let order = await sqlGet("SELECT * FROM payment_orders WHERE id = ?", [orderId]);
+        await logAdminAction(req, admin, "order_marked_paid_manual", orderId, orderAuditSummary(before), orderAuditSummary(order));
+        await recordPromoRedemption(order);
+        const delivery = await fulfilOrder(order);
+        order = await sqlGet("SELECT * FROM payment_orders WHERE id = ?", [orderId]);
+        return sendJson(res, 200, { ok: true, alreadyPaid: false, ...delivery, order: publicOrder(order) });
       } catch {
         return sendJson(res, 500, { ok: false, error: "fulfilment_failed", message: "Paiement noté mais livraison impossible. Réessaie." });
       }
     }
+    const before = await sqlGet("SELECT * FROM payment_orders WHERE id = ?", [orderId]);
+    if (!before) return sendJson(res, 409, { ok: false, error: "order_not_cancellable" });
     const update = await sqlRun("UPDATE payment_orders SET status = 'cancelled', updated_at = ? WHERE id = ? AND status IN ('pending', 'review')", [nowIso(), orderId]);
     if (!changed(update)) return sendJson(res, 409, { ok: false, error: "order_not_cancellable" });
+    const after = await sqlGet("SELECT * FROM payment_orders WHERE id = ?", [orderId]);
+    await logAdminAction(req, admin, "order_cancelled", orderId, orderAuditSummary(before), orderAuditSummary(after));
     return sendJson(res, 200, { ok: true });
+  }
+
+  async function handleAdminFinanceSummary(req, res) {
+    if (!(await adminGuard(req, res))) return;
+    const since30d = new Date(Date.now() - 30 * 86400_000).toISOString();
+    const since14d = new Date(Date.now() - 13 * 86400_000).toISOString().slice(0, 10);
+    const totals = await sqlAll("SELECT currency, SUM(amount) AS revenue, COUNT(*) AS paid_count FROM payment_orders WHERE status = 'paid' AND paid_at >= ? GROUP BY currency", [since30d]);
+    const daily = await sqlAll("SELECT SUBSTR(paid_at, 1, 10) AS day, currency, SUM(amount) AS revenue FROM payment_orders WHERE status = 'paid' AND paid_at >= ? GROUP BY SUBSTR(paid_at, 1, 10), currency", [since14d]);
+    const byCurrency = Object.fromEntries(totals.map((row) => [String(row.currency || "XOF").toUpperCase(), Number(row.revenue) || 0]));
+    const dailyXof = new Map(daily.filter((row) => String(row.currency || "XOF").toUpperCase() === "XOF").map((row) => [row.day, Number(row.revenue) || 0]));
+    const series14d = Array.from({ length: 14 }, (_, index) => {
+      const date = new Date(Date.now() - (13 - index) * 86400_000).toISOString().slice(0, 10);
+      return { date, revenue: dailyXof.get(date) || 0 };
+    });
+    return sendJson(res, 200, { revenue30d: byCurrency.XOF || 0, paidCount: totals.reduce((sum, row) => sum + (Number(row.paid_count) || 0), 0), series14d, byCurrency });
   }
 
   async function findUserIdByEmail(email) {
@@ -580,7 +676,8 @@ export function createPaymentRoutes(deps) {
   }
 
   async function handleAdminLicences(req, res, url, action) {
-    if (!(await adminGuard(req, res))) return;
+    const admin = await adminGuard(req, res);
+    if (!admin) return;
 
     if (action === "list") {
       const rows = await sqlAll(
@@ -600,6 +697,7 @@ export function createPaymentRoutes(deps) {
       } catch (error) {
         return sendJson(res, 409, { ok: false, error: error.message, message: "Renseigne le compte MT5 et la date d'expiration avant de générer le fichier." });
       }
+      await logAdminAction(req, admin, "mt5_license_config_downloaded", id, null, licenceAuditSummary(licence));
       res.writeHead(200, {
         "Content-Type": "text/plain; charset=utf-8",
         "Content-Disposition": `attachment; filename="${licenceConfigFilename(licence)}"`,
@@ -613,8 +711,13 @@ export function createPaymentRoutes(deps) {
 
     if (action === "delete") {
       const id = String(body?.id || "");
+      if (!id || id.length > 128) return sendJson(res, 400, { ok: false, error: "invalid_licence_id" });
+      const before = await sqlGet("SELECT * FROM mt5_licenses WHERE id = ?", [id]);
+      if (!before) return sendJson(res, 404, { ok: false, error: "licence_not_found" });
       const result = await sqlRun("DELETE FROM mt5_licenses WHERE id = ?", [id]);
-      return changed(result) ? sendJson(res, 200, { ok: true }) : sendJson(res, 404, { ok: false, error: "licence_not_found" });
+      if (!changed(result)) return sendJson(res, 404, { ok: false, error: "licence_not_found" });
+      await logAdminAction(req, admin, "mt5_license_deleted", id, licenceAuditSummary(before), null);
+      return sendJson(res, 200, { ok: true });
     }
 
     const checked = validateLicenceInput(body);
@@ -630,16 +733,24 @@ export function createPaymentRoutes(deps) {
          VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [id, userId, v.customerName, v.whatsapp, v.account1, v.account2, v.expiresOn, v.status, stamp, stamp],
       );
+      const created = await sqlGet("SELECT * FROM mt5_licenses WHERE id = ?", [id]);
+      await logAdminAction(req, admin, "mt5_license_created", id, null, licenceAuditSummary(created));
       return sendJson(res, 200, { ok: true, id });
     }
 
     // update
     const id = String(body?.id || "");
+    if (!id || id.length > 128) return sendJson(res, 400, { ok: false, error: "invalid_licence_id" });
+    const before = await sqlGet("SELECT * FROM mt5_licenses WHERE id = ?", [id]);
+    if (!before) return sendJson(res, 404, { ok: false, error: "licence_not_found" });
     const result = await sqlRun(
       `UPDATE mt5_licenses SET customer_name = ?, whatsapp = ?, account_1 = ?, account_2 = ?, expires_on = ?, status = ?, updated_at = ? WHERE id = ?`,
       [v.customerName, v.whatsapp, v.account1, v.account2, v.expiresOn, v.status, stamp, id],
     );
-    return changed(result) ? sendJson(res, 200, { ok: true }) : sendJson(res, 404, { ok: false, error: "licence_not_found" });
+    if (!changed(result)) return sendJson(res, 404, { ok: false, error: "licence_not_found" });
+    const after = await sqlGet("SELECT * FROM mt5_licenses WHERE id = ?", [id]);
+    await logAdminAction(req, admin, "mt5_license_updated", id, licenceAuditSummary(before), licenceAuditSummary(after));
+    return sendJson(res, 200, { ok: true });
   }
 
   // Renvoie true si la route a été traitée ici, false sinon.
@@ -735,9 +846,10 @@ export function createPaymentRoutes(deps) {
     const isPublicCatalog = path === "/api/catalog";
     const isPromoCheck = path === "/api/promo/check";
     const isAdminCatalog = path === "/api/admin/v2/catalog" || path.startsWith("/api/admin/v2/catalog/");
+    const isAdminFinanceSummary = path === "/api/admin/v2/finance/summary";
     const isAdminOrders = path === "/api/admin/orders" || path.startsWith("/api/admin/orders/");
     const isAdminLicences = path === "/api/admin/mt5-licenses" || path.startsWith("/api/admin/mt5-licenses/");
-    if (!isPayments && !isPublicCatalog && !isPromoCheck && !isAdminCatalog && !isAdminOrders && !isAdminLicences) return false;
+    if (!isPayments && !isPublicCatalog && !isPromoCheck && !isAdminCatalog && !isAdminOrders && !isAdminLicences && !isAdminFinanceSummary) return false;
 
     await deps.ensureTables();
     await ensureCatalogSeed();
@@ -789,6 +901,11 @@ export function createPaymentRoutes(deps) {
     if (path === "/api/admin/orders") {
       if (method !== "GET") return notAllowed(), true;
       await handleAdminOrders(req, res, url);
+      return true;
+    }
+    if (path === "/api/admin/v2/finance/summary") {
+      if (method !== "GET") return notAllowed(), true;
+      await handleAdminFinanceSummary(req, res);
       return true;
     }
     if (path === "/api/admin/orders/mark-paid" || path === "/api/admin/orders/cancel") {

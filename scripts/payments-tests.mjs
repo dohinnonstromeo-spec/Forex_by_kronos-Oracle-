@@ -80,7 +80,7 @@ function setup(envOverrides = {}, { loggedIn = true, admin = true } = {}) {
   db.prepare("INSERT INTO users VALUES (?, ?, ?)").run("u1", "Ama Test", "ama@test.dev");
   PAYMENT_SCHEMA_STATEMENTS.forEach((statement) => db.exec(statement));
   const premiumCalls = [];
-  const state = { body: {}, loggedIn, admin };
+  const state = { body: {}, loggedIn, admin, audit: [], adminAuthStatus: 403, blockAdminFinance: false };
   const routes = createPaymentRoutes({
     env: envOverrides,
     sqlRun: async (sql, params = []) => db.prepare(sql).run(...params),
@@ -104,10 +104,12 @@ function setup(envOverrides = {}, { loggedIn = true, admin = true } = {}) {
     ensureTables: async () => {},
     sendJson: (res, status, data) => { res.status = status; res.body = data; },
     readBody: async () => state.body,
-    requireAdmin: async () => (state.admin ? { ok: true } : { ok: false, status: 403, error: "admin_required" }),
+    requireAdmin: async () => (state.admin ? { ok: true, user: { id: "admin1", email: "admin@test.dev" } } : { ok: false, status: state.adminAuthStatus, error: "admin_required" }),
     currentSession: async () => (state.loggedIn ? { user: { id: "u1", name: "Ama Test", email: "ama@test.dev" } } : null),
     activatePremium: async (userId, days, source) => { premiumCalls.push({ userId, days, source }); },
     publicOrigin: () => "https://site.test",
+    logAdminAction: async (_req, _admin, action, target, detail) => { state.audit.push({ action, target, detail }); },
+    consumeAdminFinanceAttempt: async () => ({ ok: !state.blockAdminFinance, retryAfterSeconds: 45 }),
     log: () => {},
   });
   async function call(method, path, { body, rawBody, headers = {} } = {}) {
@@ -130,7 +132,7 @@ test("checkout : refuse sans connexion et produit inconnu", async () => {
 });
 
 test("mode manuel : commande, validation admin, licence créée une seule fois", async () => {
-  const { call, db, premiumCalls } = setup();
+  const { call, db, premiumCalls, state } = setup();
   const checkout = await call("POST", "/api/payments/checkout", { body: { product: "smc_license", whatsapp: "+229 01 97 96 10 67" } });
   assert.equal(checkout.res.status, 200);
   assert.equal(checkout.res.body.mode, "manual");
@@ -143,9 +145,10 @@ test("mode manuel : commande, validation admin, licence créée une seule fois",
   const paid = await call("POST", "/api/admin/orders/mark-paid", { body: { orderId } });
   assert.equal(paid.res.status, 200);
   assert.equal(paid.res.body.fulfilled, true);
+  assert.equal(state.audit.at(-1).action, "order_marked_paid_manual");
   const second = await call("POST", "/api/admin/orders/mark-paid", { body: { orderId } });
-  assert.equal(second.res.body.alreadyPaid, true);
-  assert.equal(second.res.body.fulfilled, false);
+  assert.equal(second.res.status, 409);
+  assert.equal(JSON.parse(db.prepare("SELECT meta FROM payment_orders WHERE id = ?").get(orderId).meta).manualConfirmation.confirmedBy, "admin@test.dev");
 
   const licences = db.prepare("SELECT * FROM mt5_licenses").all();
   assert.equal(licences.length, 1);
@@ -157,8 +160,8 @@ test("mode manuel : commande, validation admin, licence créée une seule fois",
 test("premium : activé une seule fois par commande", async () => {
   const { call, premiumCalls } = setup();
   const { res } = await call("POST", "/api/payments/checkout", { body: { product: "premium_monthly" } });
-  await call("POST", "/api/admin/orders/mark-paid", { body: { orderId: res.body.orderId } });
-  await call("POST", "/api/admin/orders/mark-paid", { body: { orderId: res.body.orderId } });
+  assert.equal((await call("POST", "/api/admin/orders/mark-paid", { body: { orderId: res.body.orderId } })).res.status, 200);
+  assert.equal((await call("POST", "/api/admin/orders/mark-paid", { body: { orderId: res.body.orderId } })).res.status, 409);
   assert.deepEqual(premiumCalls, [{ userId: "u1", days: 30, source: "payment" }]);
 });
 
@@ -167,7 +170,10 @@ test("admin : routes protégées", async () => {
   state.admin = false;
   assert.equal((await call("GET", "/api/admin/orders")).res.status, 403);
   assert.equal((await call("GET", "/api/admin/mt5-licenses")).res.status, 403);
+  assert.equal((await call("GET", "/api/admin/v2/finance/summary")).res.status, 403);
   assert.equal((await call("POST", "/api/admin/orders/mark-paid", { body: { orderId: "x" } })).res.status, 403);
+  state.adminAuthStatus = 401;
+  assert.equal((await call("GET", "/api/admin/v2/finance/summary")).res.status, 401);
 });
 
 test("licences admin : création, validation, fichier de configuration", async () => {
@@ -183,6 +189,56 @@ test("licences admin : création, validation, fichier de configuration", async (
   assert.match(file.res.headers["Content-Disposition"], /attachment; filename="licence-lic_[a-f0-9]+\.mqh"/);
   await call("POST", "/api/admin/mt5-licenses/update", { body: { id, customerName: "Ama", account1: "555", expiresOn: "2027-12-31", status: "disabled" } });
   assert.equal((await call("GET", `/api/admin/mt5-licenses/config?id=${id}`)).res.status, 409);
+});
+
+test("audit des licences : création, modification, configuration et suppression sans compte complet", async () => {
+  const ctx = setup();
+  const payload = { customerName: "Client", account1: "99887766", expiresOn: "2027-12-31", status: "draft" };
+  const created = await ctx.call("POST", "/api/admin/mt5-licenses", { body: payload });
+  const id = created.res.body.id;
+  assert.equal(created.res.status, 200);
+  assert.equal((await ctx.call("POST", "/api/admin/mt5-licenses/update", { body: { ...payload, id, status: "delivered" } })).res.status, 200);
+  assert.equal((await ctx.call("GET", `/api/admin/mt5-licenses/config?id=${id}`)).res.status, 200);
+  assert.equal((await ctx.call("POST", "/api/admin/mt5-licenses/delete", { body: { id } })).res.status, 200);
+  assert.deepEqual(ctx.state.audit.map((entry) => entry.action), ["mt5_license_created", "mt5_license_updated", "mt5_license_config_downloaded", "mt5_license_deleted"]);
+  assert.equal(JSON.stringify(ctx.state.audit).includes("99887766"), false);
+});
+
+test("admin finance : résumé agrégé, pagination et refus de marquer une commande annulée", async () => {
+  const ctx = setup();
+  const now = new Date().toISOString();
+  ctx.db.prepare("INSERT INTO payment_orders (id,user_id,product,amount,currency,status,provider,meta,created_at,updated_at,paid_at) VALUES (?,?,?,?,?,'paid','manual','{}',?,?,?)")
+    .run("paid1", "u1", "premium_monthly", 1200, "XOF", now, now, now);
+  const summary = await ctx.call("GET", "/api/admin/v2/finance/summary");
+  assert.equal(summary.res.status, 200);
+  assert.equal(summary.res.body.revenue30d, 1200);
+  assert.equal(summary.res.body.paidCount, 1);
+  assert.equal(summary.res.body.series14d.length, 14);
+  assert.equal(summary.res.body.byCurrency.XOF, 1200);
+  ctx.state.blockAdminFinance = true;
+  const limited = await ctx.call("GET", "/api/admin/v2/finance/summary");
+  assert.equal(limited.res.status, 429);
+  ctx.state.blockAdminFinance = false;
+  assert.equal((await ctx.call("GET", "/api/admin/orders?limit=0")).res.status, 400);
+  assert.equal((await ctx.call("GET", "/api/admin/orders?before=bad")).res.status, 400);
+  const cursorA = new Date(Date.now() - 1000).toISOString();
+  const cursorB = new Date(Date.now() - 2000).toISOString();
+  ctx.db.prepare("INSERT INTO payment_orders (id,user_id,product,amount,currency,status,provider,meta,created_at,updated_at) VALUES (?, 'u1','premium_monthly',1,'XOF','pending','manual','{}',?,?)")
+    .run("page_a", cursorA, cursorA);
+  ctx.db.prepare("INSERT INTO payment_orders (id,user_id,product,amount,currency,status,provider,meta,created_at,updated_at) VALUES (?, 'u1','premium_monthly',1,'XOF','pending','manual','{}',?,?)")
+    .run("page_b", cursorB, cursorB);
+  const firstPage = await ctx.call("GET", "/api/admin/orders?limit=1");
+  assert.equal(firstPage.res.body.orders.length, 1);
+  assert.ok(firstPage.res.body.nextBefore);
+  const secondPage = await ctx.call("GET", `/api/admin/orders?limit=1&before=${firstPage.res.body.nextBefore}`);
+  assert.equal(secondPage.res.status, 200);
+  assert.notEqual(secondPage.res.body.orders[0].id, firstPage.res.body.orders[0].id);
+  const checkout = await ctx.call("POST", "/api/payments/checkout", { body: { product: "premium_monthly" } });
+  const orderId = checkout.res.body.orderId;
+  assert.equal((await ctx.call("POST", "/api/admin/orders/cancel", { body: { orderId } })).res.status, 200);
+  assert.equal(ctx.state.audit.at(-1).action, "order_cancelled");
+  assert.equal((await ctx.call("POST", "/api/admin/orders/mark-paid", { body: { orderId } })).res.status, 409);
+  assert.equal(ctx.premiumCalls.length, 0);
 });
 
 const HTTP_ENV = { PAYMENT_PROVIDER: "http", PAYMENT_API_BASE_URL: "https://pay.test", PAYMENT_API_KEY: "k", PAYMENT_WEBHOOK_SECRET: "whsec_test" };
