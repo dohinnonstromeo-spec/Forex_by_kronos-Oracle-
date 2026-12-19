@@ -23,6 +23,7 @@ import { adminPermissionForPath } from "./admin/permissions.mjs";
 import { hashPassword as hashPasswordCurrent, verifyPassword as verifyPasswordCurrent, passwordNeedsRehash } from "./admin/passwords.mjs";
 import { ensureAuditTable, listAdminAudit as readAdminAudit, logAdminAction as writeAdminAudit } from "./admin-audit.mjs";
 import { createSiteManagementRoutes, SITE_MANAGEMENT_SCHEMA_STATEMENTS } from "./admin/site-management.mjs";
+import { createAiAdvisorRoutes, AI_SCHEMA_STATEMENTS } from "./admin/ai-advisor.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const env = await loadEnv(join(root, "secret.dev"));
@@ -267,6 +268,7 @@ async function ensureSiteManagementTables() {
     siteManagementTablesPromise = (async () => {
       const run = pgPool ? (sql) => pgPool.query(sql) : (sql) => getSqliteDb().exec(sql);
       for (const statement of SITE_MANAGEMENT_SCHEMA_STATEMENTS) await run(statement);
+      for (const statement of AI_SCHEMA_STATEMENTS) await run(statement);
       siteManagementTablesReady = true;
     })();
   }
@@ -2996,6 +2998,13 @@ const siteManagementRoutes = createSiteManagementRoutes({
   logAdminAction: (req, admin, action, target, detail) => writeAdminAudit({ run: sqlRun, all: sqlAll }, req, admin, action, target, detail),
 });
 
+const aiAdvisorRoutes = createAiAdvisorRoutes({
+  sqlRun, sqlGet, sqlAll, env,
+  ensureTables: ensureSiteManagementTables,
+  readBody, sendJson, requireAdmin,
+  logAdminAction: (req, admin, action, target, detail) => writeAdminAudit({ run: sqlRun, all: sqlAll }, req, admin, action, target, detail),
+});
+
 async function handleApi(req, res, url) {
   const mutatingMethods = new Set(["POST", "PUT", "PATCH", "DELETE"]);
   if (mutatingMethods.has(req.method) && cookieValue(req, "oracle_admin_session") && !req.headers.origin) {
@@ -3099,6 +3108,7 @@ async function handleApi(req, res, url) {
   }
 
   if (await siteManagementRoutes.handle(req, res, url)) return;
+  if (await aiAdvisorRoutes.handle(req, res, url)) return;
   if (await handlePaymentRoute(req, res, url)) return;
 
 

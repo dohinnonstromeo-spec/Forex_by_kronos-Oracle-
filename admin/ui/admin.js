@@ -261,9 +261,9 @@ const VIEWS = {
 
 const ROLE_VIEWS = {
   super_admin: null,
-  admin: ["dashboard", "members", "catalog", "finance", "robot", "requests", "licences", "content", "media", "themes"],
+  admin: ["dashboard", "members", "catalog", "advisor", "finance", "robot", "requests", "licences", "content", "media", "themes"],
   support: ["dashboard", "members", "licences"],
-  finance: ["dashboard", "catalog", "finance"],
+  finance: ["dashboard", "catalog", "advisor", "finance"],
   contenu: ["dashboard", "content", "media", "themes"],
   lecture_seule: ["dashboard"],
 };

@@ -26,6 +26,7 @@ export function adminPermissionForPath(pathname) {
   if (pathname === "/api/admin/audit") return "equipe";
   if (pathname === "/api/admin/v2/finance/summary") return "finance";
   if (/^\/api\/admin\/v2\/catalog(?:\/|$)/.test(pathname)) return "finance";
+  if (/^\/api\/admin\/v2\/ai(?:\/|$)/.test(pathname)) return "finance";
   if (/^\/api\/admin\/v2\/media(?:\/|$)/.test(pathname)) return "contenu";
   if (/^\/api\/admin\/v2\/themes(?:\/|$)/.test(pathname)) return "theme";
   if (/^\/api\/admin\/(members|grant-premium|revoke-premium)(\/|$)/.test(pathname)) return "membres";
