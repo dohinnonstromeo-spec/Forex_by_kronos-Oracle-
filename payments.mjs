@@ -571,7 +571,10 @@ export function createPaymentRoutes(deps) {
     const existing = pendingOrder && existingMeta.promoId === meta.promoId && existingMeta.promoCode === meta.promoCode
       && Math.abs(Number(pendingOrder.amount) - finalAmount) < 0.001 ? pendingOrder : null;
     if (existing && ["redirect", "inline"].includes(provider.mode) && existing.checkout_url) {
-      if (provider.mode === "inline") return sendJson(res, 200, { ok: true, mode: "inline", ref: existing.id, payment_url: existing.checkout_url, page: returnPageForKind(product.kind), reused: true });
+      if (provider.mode === "inline") {
+        deps.log?.("payments-checkout", JSON.stringify({ event: "checkout_reused", ref: existing.id, provider: provider.name, amount: Number(existing.amount), currency: existing.currency }));
+        return sendJson(res, 200, { ok: true, mode: "inline", ref: existing.id, amount: Number(existing.amount), currency: existing.currency, payment_url: existing.checkout_url, page: returnPageForKind(product.kind), reused: true });
+      }
       return sendJson(res, 200, { ok: true, orderId: existing.id, mode: "redirect", url: existing.checkout_url, reused: true });
     }
 
@@ -605,7 +608,10 @@ export function createPaymentRoutes(deps) {
       });
       if (provider.mode === "inline") {
         await sqlRun("UPDATE payment_orders SET checkout_url = ?, updated_at = ? WHERE id = ?", [checkout.url, nowIso(), order.id]);
-        return sendJson(res, 200, { ok: true, mode: "inline", ref: order.id, payment_url: checkout.url, page: returnPageForKind(product.kind) });
+        let checkoutTarget = null;
+        try { const target = new URL(checkout.url); checkoutTarget = { origin: target.origin, path: target.pathname, parameterNames: [...target.searchParams.keys()] }; } catch { checkoutTarget = { invalid: true }; }
+        deps.log?.("payments-checkout", JSON.stringify({ event: "checkout_created", ref: order.id, provider: provider.name, amount: Number(order.amount), currency: order.currency, checkoutTarget }));
+        return sendJson(res, 200, { ok: true, mode: "inline", ref: order.id, amount: Number(order.amount), currency: order.currency, payment_url: checkout.url, page: returnPageForKind(product.kind) });
       }
       if (provider.mode === "redirect") {
         await sqlRun("UPDATE payment_orders SET checkout_url = ?, provider_ref = COALESCE(?, provider_ref), updated_at = ? WHERE id = ?", [checkout.url, checkout.providerRef || null, nowIso(), order.id]);
@@ -614,6 +620,10 @@ export function createPaymentRoutes(deps) {
       return sendJson(res, 200, { ok: true, orderId: order.id, mode: "manual", instructions: checkout.instructions, contact: checkout.contact || null });
     } catch (error) {
       await sqlRun("UPDATE payment_orders SET status = 'failed', updated_at = ? WHERE id = ? AND status = 'pending'", [nowIso(), order.id]);
+      if (provider.mode === "inline") {
+        deps.log?.("payments-checkout", JSON.stringify({ event: "checkout_failed", ref: order.id, provider: provider.name, code: "provider_error" }));
+        return sendJson(res, 502, { ok: false, error: "payment_provider_error", message: "Le service de paiement ne répond pas. Réessaie dans un instant.", ref: order.id });
+      }
       deps.log?.("payments-checkout", `création du paiement échouée (${error.message})`);
       return sendJson(res, 502, { ok: false, error: "payment_provider_error", message: "Le service de paiement ne répond pas. Réessaie dans un instant." });
     }

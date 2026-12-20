@@ -204,12 +204,19 @@ test("accueil : feuille de style et script propres à l'accueil, illustration SM
 test("paiement iKeePay inline : iframe restreinte, messages d'origine vérifiée et page de suivi présente", async () => {
   const html = await read("paiement.html");
   const js = await read("assets/payments.js");
+  const inline = await read("assets/ikeepay-inline.mjs");
   const css = await read("assets/viceinte-design.css");
   assert.match(html, /data-payment-tracking/);
   assert.match(html, /data-ikeepay-modal-root/);
-  assert.match(js, /!isIkeepayOrigin\(event\.origin\)/);
-  assert.match(js, /hostname\.endsWith\("\.ikeepay\.com"\)/);
-  assert.match(js, /event\.source !== frame\.contentWindow/);
+  assert.match(html, /type="module"[^>]*assets\/payments\.js/);
+  assert.match(js, /describeIkeepayMessage\(event, frame\.contentWindow\)/);
+  assert.match(js, /!message\.trusted/);
+  assert.match(inline, /url\.hostname\.endsWith\("\.ikeepay\.com"\)/);
+  assert.match(inline, /event\.source === frameWindow/);
+  assert.match(js, /redactIkeepayCheckoutUrl/);
+  assert.match(js, /iframe-load/);
+  assert.match(js, /elapsedMs/);
+  assert.doesNotMatch(js, /frame\.contentWindow\.document/);
   assert.match(js, /\/api\/payments\/claim/);
   assert.match(js, /setTimeout\(refreshTracking, 6000\)/);
   assert.match(js, /textContent/);

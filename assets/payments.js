@@ -1,3 +1,5 @@
+import { validateIkeepayCheckoutUrl, redactIkeepayCheckoutUrl, describeIkeepayMessage, inlineCheckoutMessage, checkoutFailureKind, classifyIframeLoad } from "/assets/ikeepay-inline.mjs";
+
 // Boutons de paiement (page Premium et page Indicateur SMC).
 // Lit /api/payments/config pour savoir si un service de paiement est branché :
 //  - mode "redirect" : le bouton envoie vers la page de paiement du service ;
@@ -122,26 +124,22 @@
     return `${target}?ref=${encodeURIComponent(ref)}`;
   }
 
-  // iKeePay peut envoyer ses signaux depuis ikeepay.com ou un sous-domaine (ex. checkout.ikeepay.com).
-  function isIkeepayOrigin(origin) {
-    try {
-      const url = new URL(origin);
-      return url.protocol === "https:" && (url.hostname === "ikeepay.com" || url.hostname.endsWith(".ikeepay.com"));
-    } catch {
-      return false;
+  function logCheckoutResponse(status, data) {
+    let checkoutTarget = null;
+    if (typeof data?.payment_url === "string") {
+      try { checkoutTarget = redactIkeepayCheckoutUrl(new URL(data.payment_url)); }
+      catch { checkoutTarget = { invalid: true }; }
     }
+    console.info("[ikeepay-inline]", JSON.stringify({ event: "checkout-response", httpStatus: status, ok: Boolean(data?.ok), ref: typeof data?.ref === "string" ? data.ref : null, amount: Number.isFinite(Number(data?.amount)) ? Number(data.amount) : null, currency: typeof data?.currency === "string" ? data.currency : null, checkoutTarget }));
   }
 
   function openInlineCheckout(ref, rawUrl, page) {
-    let checkoutUrl;
-    try {
-      checkoutUrl = new URL(rawUrl);
-      if (checkoutUrl.origin !== "https://ikeepay.com" || checkoutUrl.pathname !== "/checkout/v1/inline") throw new Error("checkout_url_invalid");
-    } catch {
-      say("L'adresse de paiement reçue n'est pas valide. Contacte le support avec ta référence.", true);
+    const checkoutUrl = validateIkeepayCheckoutUrl(rawUrl);
+    if (!checkoutUrl) {
+      say(inlineCheckoutMessage("configuration-error", ref), true);
       return;
     }
-    if (!modalRoot) return say("La fenêtre de paiement ne peut pas s'ouvrir sur cette page.", true);
+    if (!modalRoot) return say(inlineCheckoutMessage("configuration-error", ref), true);
     const backdrop = document.createElement("div");
     backdrop.className = "ikeepay-modal-backdrop";
     const dialog = document.createElement("section");
@@ -164,37 +162,59 @@
     backdrop.append(dialog);
     modalRoot.replaceChildren(backdrop);
     const openedAt = Date.now();
-    const finish = () => {
+    let loadCount = 0;
+    const log = (event, detail = {}) => console.info("[ikeepay-inline]", JSON.stringify({ event, ref, elapsedMs: Date.now() - openedAt, ...detail }));
+    log("checkout-opened", { checkoutUrl: redactIkeepayCheckoutUrl(checkoutUrl) });
+    const removeListeners = () => {
       window.removeEventListener("message", onMessage);
+      frame.removeEventListener("load", onFrameLoad);
+      frame.removeEventListener("error", onFrameError);
+      closeButton.removeEventListener("click", onUserClose);
+    };
+    const closeModal = () => {
       modalRoot.replaceChildren();
-      window.location.assign(statusUrl(ref, page));
+    };
+    const onFrameLoad = () => {
+      loadCount += 1;
+      log("iframe-load", { load: classifyIframeLoad(loadCount) });
+    };
+    const onFrameError = () => {
+      log("iframe-error", { failure: "network-or-provider-load" });
+      removeListeners();
+      closeModal();
+      say(inlineCheckoutMessage("network-error", ref), true);
+    };
+    const onUserClose = () => {
+      removeListeners();
+      closeModal();
+      say(inlineCheckoutMessage("user-close", ref));
     };
     const onMessage = async (event) => {
-      if (!isIkeepayOrigin(event.origin) || event.source !== frame.contentWindow) return;
-      const message = typeof event.data === "string" ? event.data : event.data?.type || event.data?.event;
-      console.info("[iKeePay] message reçu :", message, event.origin);
-      if (message === "ikeepay-close") {
-        // Fenêtre refermée presque aussitôt, sans paiement : iKeePay a refusé de l'afficher
-        // (clé publique invalide, domaine non autorisé, montant refusé…). On reste sur la page
-        // avec un message clair au lieu d'envoyer le client sur une page de suivi trompeuse.
-        if (Date.now() - openedAt < 8000) {
-          window.removeEventListener("message", onMessage);
-          modalRoot.replaceChildren();
-          say(`La fenêtre iKeePay s'est refermée aussitôt, sans paiement (référence ${ref}). Si cela se répète, contacte le support avec cette référence.`, true);
-          return;
-        }
-        return finish();
+      const message = describeIkeepayMessage(event, frame.contentWindow);
+      if (!message.trusted) {
+        if (message.sourceMatches || message.origin?.endsWith("ikeepay.com")) log("message-ignored", { origin: message.origin || "invalid", sourceMatches: Boolean(message.sourceMatches), shape: message.shape || "unknown", keys: message.keys || [], type: message.type || "unknown" });
+        return;
       }
-      if (message === "ikeepay-success") {
-        window.removeEventListener("message", onMessage);
-        modalRoot.replaceChildren();
-        await requestJson("/api/payments/claim", {
+      log("message-received", { origin: message.origin, sourceMatches: message.sourceMatches, shape: message.shape, keys: message.keys, type: message.type });
+      if (message.type === "ikeepay-close") {
+        removeListeners();
+        closeModal();
+        say(inlineCheckoutMessage("provider-close", ref));
+        return;
+      }
+      if (message.type === "ikeepay-success") {
+        removeListeners();
+        closeModal();
+        const claim = await requestJson("/api/payments/claim", {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref }),
         });
+        log("client-claim-sent", { httpStatus: claim.status || 0, ok: claim.status >= 200 && claim.status < 300 });
         window.location.assign(statusUrl(ref, page));
       }
     };
-    closeButton.addEventListener("click", finish);
+    frame.addEventListener("load", onFrameLoad);
+    frame.addEventListener("error", onFrameError);
+    closeButton.addEventListener("click", onUserClose);
     window.addEventListener("message", onMessage);
     closeButton.focus();
   }
@@ -203,8 +223,9 @@
     const { status, data } = await requestJson("/api/payments/checkout", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ product }),
     });
+    logCheckoutResponse(status, data);
     if (status === 401) return say("", true, loginLinks(product));
-    if (!data.ok) return say(data.message || "Le paiement est momentanément indisponible.", true);
+    if (!data.ok) return say(inlineCheckoutMessage(checkoutFailureKind(status), data.ref), true);
     if (data.mode === "inline" && data.ref && typeof data.payment_url === "string") return openInlineCheckout(data.ref, data.payment_url, data.page);
     if (data.mode === "redirect" && typeof data.url === "string" && /^https:\/\//i.test(data.url)) return window.location.assign(data.url);
     say(data.message || "Cette commande ne peut pas être relancée depuis la page de suivi.", true);
@@ -223,10 +244,11 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
+    logCheckoutResponse(status, data);
     button.disabled = false;
     if (status === 401) return say("", true, loginLinks(product));
     if (!data.ok) {
-      return say(data.message || "Le paiement est momentanément indisponible. Réessaie dans un instant.", true);
+      return say(inlineCheckoutMessage(checkoutFailureKind(status), data.ref), true);
     }
     if (data.mode === "inline" && typeof data.ref === "string" && typeof data.payment_url === "string") {
       openInlineCheckout(data.ref, data.payment_url, data.page);

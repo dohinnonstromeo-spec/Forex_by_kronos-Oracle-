@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createPaymentRoutes, PAYMENT_SCHEMA_STATEMENTS, resolveProducts } from "../payments.mjs";
 import { computeWebhookSignature, resolvePaymentProvider, verifyHmacSignature } from "../payment-providers.mjs";
 import { buildLicenceConfig, isLicenceExpired, validateLicenceInput } from "../licences.mjs";
+import { validateIkeepayCheckoutUrl, redactIkeepayCheckoutUrl, describeIkeepayMessage, inlineCheckoutMessage, checkoutFailureKind, classifyIframeLoad } from "../assets/ikeepay-inline.mjs";
 
 // ---------- licences ----------
 
@@ -196,9 +197,44 @@ test("iKeePay inline checkout returns the public checkout URL and creates no ord
   // La licence SMC a sa propre page de suivi : jamais celle de l'abonnement Premium.
   assert.equal(url.searchParams.get("redirect_url"), `https://site.test/indicateur-smc?ref=${checkout.res.body.ref}`);
   assert.equal(checkout.res.body.page, "/indicateur-smc");
+  assert.equal(checkout.res.body.amount, 19900);
+  assert.equal(checkout.res.body.currency, "XOF");
   assert.doesNotMatch(checkout.res.body.payment_url, /never-in-url/);
   assert.deepEqual(await resolvePaymentProvider({ PAYMENT_PROVIDER: "ikeepay_inline", IKEEPAY_PUBLIC_KEY: "pk_public_test" }).verifyTransaction(), { enabled: false, verified: false });
   assert.equal(ctx.db.prepare("SELECT status FROM payment_orders WHERE id=?").get(checkout.res.body.ref).status, "pending");
+});
+
+test("iKeePay inline diagnostics redact URLs and distinguish close, trusted messages, failures, and redirects", () => {
+  const url = validateIkeepayCheckoutUrl("https://ikeepay.com/checkout/v1/inline?pk=public-secret-looking&email=client%40test.dev&amount=19900");
+  assert.ok(url, "checkout initializes only for the configured HTTPS inline endpoint");
+  assert.deepEqual(redactIkeepayCheckoutUrl(url), {
+    origin: "https://ikeepay.com", path: "/checkout/v1/inline",
+    query: ["pk=<redacted>", "email=<redacted>", "amount=<redacted>"],
+  });
+  assert.equal(validateIkeepayCheckoutUrl("https://ikeepay.com/checkout/v1/inline/redirect"), null);
+  assert.equal(validateIkeepayCheckoutUrl("https://attacker.test/checkout/v1/inline"), null, "unexpected redirect target is not accepted as the checkout URL");
+
+  const frameWindow = {};
+  const event = (origin, data, source = frameWindow) => describeIkeepayMessage({ origin, data, source }, frameWindow);
+  assert.equal(event("https://ikeepay.com", "ikeepay-close").type, "ikeepay-close", "fast provider close is only a close event");
+  assert.match(inlineCheckoutMessage("provider-close", "ord_support"), /fermée.*Aucun paiement n'est confirmé.*ord_support/);
+  assert.match(inlineCheckoutMessage("user-close", "ord_support"), /fermée.*Aucun paiement n'est confirmé.*ord_support/);
+  assert.equal(event("https://ikeepay.com", { type: "ikeepay-success" }).type, "ikeepay-success");
+  assert.equal(event("https://evil.example", "ikeepay-success").trusted, false, "untrusted message is ignored");
+  assert.equal(event("https://ikeepay.com", { payload: "unknown shape" }).type, "unknown", "malformed or unknown message is not treated as success");
+  assert.equal(event("https://ikeepay.com", "ikeepay-success", {}).trusted, false, "message source must be the iframe");
+  assert.match(inlineCheckoutMessage("network-error", "ord_support"), /connexion/);
+  assert.match(inlineCheckoutMessage("http-error", "ord_support"), /n'a pas accepté/);
+  assert.equal(checkoutFailureKind(0), "network-error");
+  assert.equal(checkoutFailureKind(401), "session-expired");
+  assert.equal(checkoutFailureKind(503), "configuration-error");
+  assert.equal(checkoutFailureKind(502), "http-error");
+  assert.equal(classifyIframeLoad(1), "loaded");
+  assert.equal(classifyIframeLoad(2), "additional-load");
+  assert.doesNotMatch(inlineCheckoutMessage("provider-close", "ord_support"), /payée|livrée|réussie/i, "diagnostic never treats a browser signal as a real payment");
+  const server = readFileSync(new URL("../server.mjs", import.meta.url), "utf8");
+  assert.match(server, /frame-src[^\n]*https:\/\/ikeepay\.com/, "CSP permits only the configured provider frame origins");
+  assert.match(server, /"\.mjs":\s*"application\/javascript; charset=utf-8"/, "the imported diagnostic module is served with a JavaScript MIME type");
 });
 
 test("iKeePay claim is owner-only, rate-limited, idempotent, and never delivers", async () => {
