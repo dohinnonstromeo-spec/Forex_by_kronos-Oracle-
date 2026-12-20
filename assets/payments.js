@@ -88,7 +88,11 @@
     }
   }
 
-  function statusUrl(ref) { return `/paiement?ref=${encodeURIComponent(ref)}`; }
+  // Chaque produit a sa propre page de suivi : l'indicateur SMC et l'abonnement du site sont deux achats distincts.
+  function statusUrl(ref, product) {
+    const page = product === "smc_license" ? "/indicateur-smc" : "/paiement";
+    return `${page}?ref=${encodeURIComponent(ref)}`;
+  }
 
   // iKeePay peut envoyer ses signaux depuis ikeepay.com ou un sous-domaine (ex. checkout.ikeepay.com).
   function isIkeepayOrigin(origin) {
@@ -100,7 +104,7 @@
     }
   }
 
-  function openInlineCheckout(ref, rawUrl) {
+  function openInlineCheckout(ref, rawUrl, product) {
     let checkoutUrl;
     try {
       checkoutUrl = new URL(rawUrl);
@@ -131,22 +135,35 @@
     dialog.append(title, closeButton, frame);
     backdrop.append(dialog);
     modalRoot.replaceChildren(backdrop);
+    const openedAt = Date.now();
     const finish = () => {
       window.removeEventListener("message", onMessage);
       modalRoot.replaceChildren();
-      window.location.assign(statusUrl(ref));
+      window.location.assign(statusUrl(ref, product));
     };
     const onMessage = async (event) => {
       if (!isIkeepayOrigin(event.origin) || event.source !== frame.contentWindow) return;
       const message = typeof event.data === "string" ? event.data : event.data?.type || event.data?.event;
-      if (message === "ikeepay-close") return finish();
+      console.info("[iKeePay] message reçu :", message, event.origin);
+      if (message === "ikeepay-close") {
+        // Fenêtre refermée presque aussitôt, sans paiement : iKeePay a refusé de l'afficher
+        // (clé publique invalide, domaine non autorisé, montant refusé…). On reste sur la page
+        // avec un message clair au lieu d'envoyer le client sur une page de suivi trompeuse.
+        if (Date.now() - openedAt < 8000) {
+          window.removeEventListener("message", onMessage);
+          modalRoot.replaceChildren();
+          say(`La fenêtre iKeePay s'est refermée aussitôt, sans paiement (référence ${ref}). Si cela se répète, contacte le support avec cette référence.`, true);
+          return;
+        }
+        return finish();
+      }
       if (message === "ikeepay-success") {
         window.removeEventListener("message", onMessage);
         modalRoot.replaceChildren();
         await requestJson("/api/payments/claim", {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref }),
         });
-        window.location.assign(statusUrl(ref));
+        window.location.assign(statusUrl(ref, product));
       }
     };
     closeButton.addEventListener("click", finish);
@@ -160,7 +177,7 @@
     });
     if (status === 401) return say("", true, loginLinks(product));
     if (!data.ok) return say(data.message || "Le paiement est momentanément indisponible.", true);
-    if (data.mode === "inline" && data.ref && typeof data.payment_url === "string") return openInlineCheckout(data.ref, data.payment_url);
+    if (data.mode === "inline" && data.ref && typeof data.payment_url === "string") return openInlineCheckout(data.ref, data.payment_url, product);
     if (data.mode === "redirect" && typeof data.url === "string" && /^https:\/\//i.test(data.url)) return window.location.assign(data.url);
     say(data.message || "Cette commande ne peut pas être relancée depuis la page de suivi.", true);
   }
@@ -183,7 +200,7 @@
       return say(data.message || "Le paiement est momentanément indisponible. Réessaie dans un instant.", true);
     }
     if (data.mode === "inline" && typeof data.ref === "string" && typeof data.payment_url === "string") {
-      openInlineCheckout(data.ref, data.payment_url);
+      openInlineCheckout(data.ref, data.payment_url, product);
       return;
     }
     if (data.mode === "redirect" && typeof data.url === "string" && /^https:\/\//i.test(data.url)) {
@@ -234,8 +251,9 @@
       // Tarifs dynamiques restent visibles même si aucun fournisseur ne permet encore de payer.
       buttons.forEach((button) => {
         button.disabled = true;
-        button.textContent = "Bientôt disponible";
+        button.textContent = "Paiement indisponible";
       });
+      say("Le paiement en ligne n'est pas disponible pour le moment. Écris-nous sur WhatsApp pour commander.", true);
       return;
     }
     // Classes CSS (et non l'attribut hidden) : auth.js pilote déjà hidden sur ces
@@ -308,7 +326,7 @@
       if (data.payment_url) {
         const resume = trackingElement("button", "Reprendre le paiement", "analysis-submit");
         resume.type = "button";
-        resume.addEventListener("click", () => openInlineCheckout(data.ref, data.payment_url));
+        resume.addEventListener("click", () => openInlineCheckout(data.ref, data.payment_url, data.product));
         actions.append(resume);
       }
       const verify = trackingElement("button", "Vérifier maintenant", "payment-method-button");
@@ -337,7 +355,13 @@
       if (trackingPanel) trackingPanel.replaceChildren(trackingElement("p", data.message || "Impossible de charger le suivi de cette commande. Réessaie."));
       return;
     }
+    const expectedPage = data.product === "smc_license" ? "/indicateur-smc" : "/paiement";
+    if (window.location.pathname.replace(/\.html$/, "") !== expectedPage) {
+      window.location.replace(statusUrl(data.ref, data.product));
+      return;
+    }
     renderTracking(data);
+    trackingPanel?.scrollIntoView?.({ behavior: "smooth", block: "start" });
     if (["pending", "review"].includes(data.status)) trackingTimer = setTimeout(refreshTracking, 6000);
   }
 

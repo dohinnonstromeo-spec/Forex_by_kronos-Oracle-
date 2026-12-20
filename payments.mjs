@@ -580,7 +580,7 @@ export function createPaymentRoutes(deps) {
         product,
         user: session.user,
         returnUrl: provider.mode === "inline"
-          ? `${origin}/paiement?ref=${encodeURIComponent(order.id)}`
+          ? `${origin}${product.kind === "smc_license" ? "/indicateur-smc" : "/paiement"}?ref=${encodeURIComponent(order.id)}`
           : `${origin}${product.kind === "smc_license" ? "/indicateur-smc" : "/paiement"}?commande=${encodeURIComponent(order.id)}`,
         callbackUrl: `${origin}/api/payments/webhook`,
       });
