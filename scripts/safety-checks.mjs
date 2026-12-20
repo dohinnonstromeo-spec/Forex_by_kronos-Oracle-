@@ -1027,7 +1027,7 @@ check(
   'public premium surfaces keep existing data contracts and responsive motion safety',
   indexHtmlSource.includes('home-chart-panel')
     && frontendHtmlSources[1].includes('analysis-hero-rail')
-    && frontendHtmlSources[5].includes('data-payment-form')
+    && frontendHtmlSources[5].includes('data-premium-form')
     && adminStylesSource.includes('.analysis-layout')
     && adminStylesSource.includes('.payment-methods')
     && adminStylesSource.includes('.home-chart-panel::after')

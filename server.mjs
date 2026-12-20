@@ -2966,6 +2966,11 @@ const handlePaymentRoute = createPaymentRoutes({
     const entry = await incrementRateLimitEntry("promo-check", clientFingerprint(req), windowMs);
     return { ok: entry.count <= 8, retryAfterSeconds: Math.max(1, Math.ceil((entry.firstAttemptAt + windowMs - Date.now()) / 1000)) };
   },
+  consumeCampaignAttempt: async (req) => {
+    const windowMs = 60 * 1000;
+    const entry = await incrementRateLimitEntry("campaign-active", clientFingerprint(req), windowMs);
+    return { ok: entry.count <= 60, retryAfterSeconds: Math.max(1, Math.ceil((entry.firstAttemptAt + windowMs - Date.now()) / 1000)) };
+  },
   consumePaymentClaimAttempt: async (_req, userId) => {
     const windowMs = 10 * 60 * 1000;
     const entry = await incrementRateLimitEntry("payment-claim", String(userId || "unknown").slice(0, 160), windowMs);

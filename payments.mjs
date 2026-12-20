@@ -86,6 +86,14 @@ export const PAYMENT_SCHEMA_STATEMENTS = [
     banner text NOT NULL DEFAULT '', active integer NOT NULL DEFAULT 1,
     created_at text NOT NULL, updated_at text NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS campaigns (
+    id text PRIMARY KEY, name text NOT NULL, theme text NOT NULL, pill text NOT NULL DEFAULT '',
+    title text NOT NULL, highlight text NOT NULL DEFAULT '', text text NOT NULL DEFAULT '',
+    cta_label text NOT NULL DEFAULT '', cta_href text NOT NULL DEFAULT '/#pricing', badge text NOT NULL DEFAULT '',
+    starts_at text NOT NULL, ends_at text NOT NULL, promo_id text, enabled integer NOT NULL DEFAULT 0,
+    show_cards integer NOT NULL DEFAULT 1, created_at text NOT NULL, updated_at text NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_campaigns_active ON campaigns(enabled, starts_at, ends_at)`,
   `CREATE TABLE IF NOT EXISTS promo_redemptions (
     id text PRIMARY KEY, promo_id text NOT NULL, user_id text NOT NULL,
     order_id text NOT NULL UNIQUE, created_at text NOT NULL
@@ -909,14 +917,34 @@ export function createPaymentRoutes(deps) {
   // Renvoie true si la route a été traitée ici, false sinon.
   async function handlePublicCatalog(res) {
     const products = await getCatalogProducts();
-    let banner = "";
     const result = [];
+    const now = nowIso();
+    const campaign = await sqlGet("SELECT promo_id FROM campaigns WHERE enabled = 1 AND promo_id IS NOT NULL AND starts_at <= ? AND ends_at > ? ORDER BY starts_at DESC LIMIT 1", [now, now]);
+    const linkedPromo = campaign?.promo_id ? (await getCatalogPromos()).find((promo) => promo.id === campaign.promo_id) : null;
     for (const product of products) {
-      const automatic = await activeAutomaticPromotion(product);
-      if (automatic?.promo.banner && !banner) banner = automatic.promo.banner;
-      result.push({ ...product, baseAmount: product.amount, discountedAmount: automatic?.finalAmount ?? null, banner: automatic?.promo.banner || "" });
+      const automatic = linkedPromo?.mode === "auto" ? await applyPromotion(product, linkedPromo) : null;
+      const item = { id: product.id, label: product.label, amount: product.amount, currency: product.currency };
+      if (automatic && automatic.finalAmount < product.amount) item.discountedAmount = automatic.finalAmount;
+      result.push(item);
     }
-    return sendJson(res, 200, { products: result, banner });
+    return sendJson(res, 200, { products: result });
+  }
+
+  async function handleActiveCampaign(req, res) {
+    const rate = typeof deps.consumeCampaignAttempt === "function" ? await deps.consumeCampaignAttempt(req) : { ok: true };
+    if (!rate?.ok) return sendJson(res, 429, { ok: false, error: "campaign_rate_limited", retryAfterSeconds: rate.retryAfterSeconds });
+    const now = nowIso();
+    const row = await sqlGet("SELECT theme,pill,title,highlight,text,cta_label,cta_href,badge,ends_at,show_cards FROM campaigns WHERE enabled = 1 AND starts_at <= ? AND ends_at > ? ORDER BY starts_at DESC, created_at DESC LIMIT 1", [now, now]);
+    if (!row) {
+      if (typeof res.setHeader === "function") res.setHeader("Cache-Control", "public, max-age=60");
+      return sendJson(res, 200, { campaign: null });
+    }
+    if (typeof res.setHeader === "function") res.setHeader("Cache-Control", "public, max-age=60");
+    return sendJson(res, 200, { campaign: {
+      theme: row.theme, pill: row.pill, title: row.title, highlight: row.highlight, text: row.text,
+      ctaLabel: row.cta_label, ctaHref: row.cta_href, badge: row.badge, endsAt: row.ends_at,
+      showCards: Boolean(Number(row.show_cards)),
+    } });
   }
 
   async function handlePromoCheck(req, res) {
@@ -997,12 +1025,13 @@ export function createPaymentRoutes(deps) {
     const path = url.pathname;
     const isPayments = path.startsWith("/api/payments/");
     const isPublicCatalog = path === "/api/catalog";
+    const isActiveCampaign = path === "/api/campaigns/active";
     const isPromoCheck = path === "/api/promo/check";
     const isAdminCatalog = path === "/api/admin/v2/catalog" || path.startsWith("/api/admin/v2/catalog/");
     const isAdminFinanceSummary = path === "/api/admin/v2/finance/summary";
     const isAdminOrders = path === "/api/admin/orders" || path.startsWith("/api/admin/orders/");
     const isAdminLicences = path === "/api/admin/mt5-licenses" || path.startsWith("/api/admin/mt5-licenses/");
-    if (!isPayments && !isPublicCatalog && !isPromoCheck && !isAdminCatalog && !isAdminOrders && !isAdminLicences && !isAdminFinanceSummary) return false;
+    if (!isPayments && !isPublicCatalog && !isActiveCampaign && !isPromoCheck && !isAdminCatalog && !isAdminOrders && !isAdminLicences && !isAdminFinanceSummary) return false;
 
     await deps.ensureTables();
     await ensureCatalogSeed();
@@ -1012,6 +1041,11 @@ export function createPaymentRoutes(deps) {
     if (isPublicCatalog) {
       if (method !== "GET") return notAllowed(), true;
       await handlePublicCatalog(res);
+      return true;
+    }
+    if (isActiveCampaign) {
+      if (method !== "GET") return notAllowed(), true;
+      await handleActiveCampaign(req, res);
       return true;
     }
     if (isPromoCheck) {

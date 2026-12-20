@@ -122,6 +122,10 @@ node scripts/restore.mjs --file backups/backup-2026-08-06T12-00-00-000Z.json --c
 
 `.github/workflows/ci.yml` vérifie la syntaxe de `server.mjs` et de `scripts/*.mjs`, puis démarre le serveur sans aucune clé API configurée (le chemin dégradé exact que traverse un dépôt fraîchement cloné ou une production partiellement en panne) et interroge `/`, `/api/health`, `/api/signals` et `/api/analyze-chart` pour vérifier qu'il répond sans planter.
 
+## Campagnes saisonnières
+
+Le bandeau saisonnier public est chargé uniquement sur l'accueil et la page de licence SMC depuis `assets/seasonal-hero.css` et `assets/seasonal-hero.js`. Il consomme `GET /api/campaigns/active` (réponse publique limitée à la campagne en cours, cache 60 secondes) et le catalogue `GET /api/catalog`. Une remise affichée dans le catalogue n'est renvoyée que si sa promotion automatique active est liée à la campagne active et sera appliquée au checkout. La table `campaigns` est créée par la migration de schéma des paiements; son interface de gestion est dans le module Campagnes du Command Center.
+
 ## Command Center (administration)
 
 La console admin est disponible sur `/command-center/`. Elle rassemble les membres, la finance, les licences, le contenu, les thèmes, le robot, l'équipe et l'état des sauvegardes. La page exige une session administrateur et reste exclue de l'indexation.

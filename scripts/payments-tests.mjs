@@ -119,7 +119,7 @@ function setup(envOverrides = {}, { loggedIn = true, admin = true } = {}) {
     const req = Readable.from(rawBody !== undefined ? [Buffer.from(rawBody)] : []);
     req.method = method;
     req.headers = headers;
-    const res = { status: 0, body: null, headers: null, text: null, writeHead(code, h) { this.status = code; this.headers = h; }, end(content) { this.text = content; } };
+    const res = { status: 0, body: null, headers: {}, text: null, setHeader(name, value) { this.headers[name] = value; }, writeHead(code, h) { this.status = code; this.headers = h; }, end(content) { this.text = content; } };
     const handled = await routes(req, res, new URL(path, "https://site.test"));
     return { handled, res };
   }
@@ -467,7 +467,8 @@ test("catalogue : public, admin protÃ©gÃ© et validations", async () => {
   const ctx = setup();
   const catalog = await ctx.call("GET", "/api/catalog");
   assert.equal(catalog.res.status, 200);
-  assert.ok(catalog.res.body.products.some((item) => item.id === "premium_monthly" && item.active));
+  assert.ok(catalog.res.body.products.some((item) => item.id === "premium_monthly" && item.amount));
+  assert.deepEqual(Object.keys(catalog.res.body.products[0]).sort(), ["amount", "currency", "id", "label"]);
   ctx.state.admin = false;
   assert.equal((await ctx.call("GET", "/api/admin/v2/catalog")).res.status, 403);
   assert.equal((await ctx.call("POST", "/api/admin/v2/catalog/product", { body: { label: "Test", kind: "premium_days", days: 2, amount: 50, currency: "EUR", active: true } })).res.status, 403);
@@ -477,6 +478,41 @@ test("catalogue : public, admin protÃ©gÃ© et validations", async () => {
   assert.equal(saved.res.status, 200);
   assert.equal(saved.res.body.product.id, "test-premium");
   assert.equal((await ctx.call("POST", "/api/admin/v2/catalog/promo", { body: { mode: "code", code: "BAD", type: "percent", value: 100, products: [], maxUses: 0, active: true } })).res.status, 400);
+});
+
+test("campagne publique : anonyme, période exacte, dernière campagne active seulement", async () => {
+  const ctx = setup({}, { loggedIn: false });
+  const now = Date.now();
+  const add = (id, start, end, theme = "noel") => ctx.db.prepare("INSERT INTO campaigns (id,name,theme,pill,title,highlight,text,cta_label,cta_href,badge,starts_at,ends_at,promo_id,enabled,show_cards,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,1,?,?)")
+    .run(id, id, theme, "offre", "titre", "", "texte", "Voir", "/#pricing", "", new Date(start).toISOString(), new Date(end).toISOString(), null, new Date(now).toISOString(), new Date(now).toISOString());
+  add("old", now - 20_000, now + 20_000);
+  add("new", now - 5_000, now + 15_000, "nouvel-an");
+  add("future", now + 30_000, now + 60_000);
+  add("expired", now - 60_000, now - 30_000);
+  const active = await ctx.call("GET", "/api/campaigns/active");
+  assert.equal(active.res.status, 200);
+  assert.equal(active.res.headers["Cache-Control"], "public, max-age=60");
+  assert.equal(active.res.body.campaign.theme, "nouvel-an");
+  assert.deepEqual(Object.keys(active.res.body.campaign).sort(), ["badge", "ctaHref", "ctaLabel", "endsAt", "highlight", "pill", "showCards", "text", "theme", "title"]);
+  ctx.db.prepare("UPDATE campaigns SET starts_at = ?, ends_at = ? WHERE id = 'new'").run(new Date(now + 30_000).toISOString(), new Date(now + 60_000).toISOString());
+  assert.equal((await ctx.call("GET", "/api/campaigns/active")).res.body.campaign.theme, "noel");
+  ctx.db.prepare("UPDATE campaigns SET ends_at = ? WHERE id = 'old'").run(new Date(now - 1).toISOString());
+  assert.equal((await ctx.call("GET", "/api/campaigns/active")).res.body.campaign, null);
+});
+
+test("catalogue public : réduction seulement si la promo automatique active est liée à la campagne", async () => {
+  const ctx = setup();
+  const now = new Date().toISOString();
+  ctx.db.prepare("INSERT INTO promos (id,code,mode,type,value,products,starts_at,ends_at,max_uses,used,banner,active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .run("promo-campaign", "SEASON", "auto", "percent", 10, JSON.stringify(["smc_license"]), null, null, 0, 0, "", 1, now, now);
+  const campaign = (promoId) => ctx.db.prepare("INSERT INTO campaigns (id,name,theme,title,starts_at,ends_at,promo_id,enabled,created_at,updated_at) VALUES (?,?,?,?,?,?,?,1,?,?)")
+    .run("season", "Season", "noel", "Title", new Date(Date.now() - 1000).toISOString(), new Date(Date.now() + 60_000).toISOString(), promoId, now, now);
+  campaign(null);
+  let catalog = await ctx.call("GET", "/api/catalog");
+  assert.equal(catalog.res.body.products.find((item) => item.id === "smc_license").discountedAmount, undefined);
+  ctx.db.prepare("UPDATE campaigns SET promo_id = 'promo-campaign' WHERE id='season'").run();
+  catalog = await ctx.call("GET", "/api/catalog");
+  assert.equal(catalog.res.body.products.find((item) => item.id === "smc_license").discountedAmount, 17910);
 });
 
 test("promo : prix snapshot et consommation idempotente", async () => {
