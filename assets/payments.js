@@ -1,4 +1,5 @@
 import { validateIkeepayCheckoutUrl, redactIkeepayCheckoutUrl, describeIkeepayMessage, inlineCheckoutMessage, checkoutFailureKind, classifyIframeLoad } from "/assets/ikeepay-inline.mjs";
+import { getUsdXofRate, formatDualCurrencyText, formatUsdPrice, renderDualCurrencyPrice, formatOrderCurrency } from "/assets/currency-display.mjs";
 
 // Boutons de paiement (page Premium et page Indicateur SMC).
 // Lit /api/payments/config pour savoir si un service de paiement est branché :
@@ -20,36 +21,36 @@ import { validateIkeepayCheckoutUrl, redactIkeepayCheckoutUrl, describeIkeepayMe
   let selectedPromoCode = "";
   let trackingRef = "";
   let supportUrl = "";
+  let usdXofRate = null;
   let trackingTimer = null;
   let trackingLoading = false;
-
-  // Parité fixe du franc CFA (BCEAO) : 1 € = 655,957 FCFA. Le prix principal s'affiche toujours
-  // en FCFA ; l'équivalent en euros n'est donné qu'à titre indicatif, entre parenthèses.
-  const XOF_PER_EUR = 655.957;
-  const nfXof = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 0 });
-  const nfEur = new Intl.NumberFormat("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   function formatMoney(amount, currency) {
     const value = Number(amount);
     if (!Number.isFinite(value)) return "—";
     const code = String(currency || "XOF").toUpperCase();
-    if (code === "XOF") return `${nfXof.format(value)} FCFA (≈ ${nfEur.format(value / XOF_PER_EUR)} €)`;
-    if (code === "EUR") return `${nfXof.format(Math.round((value * XOF_PER_EUR) / 5) * 5)} FCFA (≈ ${nfEur.format(value)} €)`;
+    if (code === "XOF") {
+      const dual = formatDualCurrencyText(value, usdXofRate);
+      return `${dual.xof} · ${dual.usdText}`;
+    }
+    if (code === "USD") return formatUsdPrice(value);
     try { return new Intl.NumberFormat("fr-FR", { style: "currency", currency: code }).format(value); }
-    catch { return `${nfEur.format(value)} ${code}`; }
+    catch { return `${value} ${code}`; }
   }
 
   // Prix de vente + prix barré (ancien prix, saisi dans l'admin ou prix avant promo) + badge « -x % ».
   function updatePrices(productId, { amount, baseAmount, compareAt, currency }) {
     const id = CSS.escape(productId);
     document.querySelectorAll(`[data-checkout-price="${id}"], [data-catalog-price="${id}"]`).forEach((node) => {
-      node.textContent = formatMoney(amount, currency);
+      if (String(currency).toUpperCase() === "XOF") renderDualCurrencyPrice(node, amount, usdXofRate);
+      else node.textContent = formatMoney(amount, currency);
     });
     const sale = Number(amount);
     const candidates = [Number(baseAmount), Number(compareAt)].filter((value) => Number.isFinite(value) && value > sale);
     const was = candidates.length ? Math.max(...candidates) : 0;
     document.querySelectorAll(`[data-checkout-original="${id}"], [data-catalog-original="${id}"]`).forEach((node) => {
-      node.textContent = was ? formatMoney(was, currency) : "";
+      if (was && String(currency).toUpperCase() === "XOF") renderDualCurrencyPrice(node, was, usdXofRate);
+      else node.textContent = was ? formatMoney(was, currency) : "";
       node.hidden = !was;
     });
     const percent = was ? Math.round((1 - sale / was) * 100) : 0;
@@ -133,7 +134,11 @@ import { validateIkeepayCheckoutUrl, redactIkeepayCheckoutUrl, describeIkeepayMe
     console.info("[ikeepay-inline]", JSON.stringify({ event: "checkout-response", httpStatus: status, ok: Boolean(data?.ok), ref: typeof data?.ref === "string" ? data.ref : null, amount: Number.isFinite(Number(data?.amount)) ? Number(data.amount) : null, currency: typeof data?.currency === "string" ? data.currency : null, checkoutTarget }));
   }
 
-  function openInlineCheckout(ref, rawUrl, page) {
+  function openInlineCheckout(ref, rawUrl, page, payment = {}) {
+    if (String(payment.paymentCurrency || "").toUpperCase() !== "USD" || !Number.isFinite(Number(payment.paymentAmountUsd)) || Number(payment.paymentAmountUsd) <= 0) {
+      say("Le montant USD de cette commande n'est pas enregistré. Le paiement est bloqué; réessaie avec une nouvelle commande ou contacte le support avec la référence.", true);
+      return;
+    }
     const checkoutUrl = validateIkeepayCheckoutUrl(rawUrl);
     if (!checkoutUrl) {
       say(inlineCheckoutMessage("configuration-error", ref), true);
@@ -149,6 +154,13 @@ import { validateIkeepayCheckoutUrl, redactIkeepayCheckoutUrl, describeIkeepayMe
     dialog.setAttribute("aria-label", "Paiement sécurisé iKeePay");
     const title = document.createElement("h2");
     title.textContent = "Paiement sécurisé iKeePay";
+    const amountNotice = document.createElement("p");
+    amountNotice.className = "ikeepay-modal-amount";
+    const original = Number(payment.amount);
+    const billedUsd = Number(payment.paymentAmountUsd);
+    amountNotice.textContent = Number.isFinite(billedUsd) && String(payment.paymentCurrency).toUpperCase() === "USD"
+      ? `Montant demandé à iKeePay : ${formatUsdPrice(billedUsd)} · prix commercial : ${formatDualCurrencyText(original, usdXofRate).xof}`
+      : "Le montant USD n'a pas pu être confirmé; le checkout est fermé par sécurité.";
     const closeButton = document.createElement("button");
     closeButton.type = "button";
     closeButton.className = "ikeepay-modal-close";
@@ -158,7 +170,7 @@ import { validateIkeepayCheckoutUrl, redactIkeepayCheckoutUrl, describeIkeepayMe
     frame.src = checkoutUrl.href;
     frame.title = "Formulaire de paiement iKeePay";
     frame.allow = "payment";
-    dialog.append(title, closeButton, frame);
+    dialog.append(title, amountNotice, closeButton, frame);
     backdrop.append(dialog);
     modalRoot.replaceChildren(backdrop);
     const openedAt = Date.now();
@@ -192,10 +204,10 @@ import { validateIkeepayCheckoutUrl, redactIkeepayCheckoutUrl, describeIkeepayMe
     const onMessage = async (event) => {
       const message = describeIkeepayMessage(event, frame.contentWindow);
       if (!message.trusted) {
-        if (message.sourceMatches || message.origin?.endsWith("ikeepay.com")) log("message-ignored", { origin: message.origin || "invalid", sourceMatches: Boolean(message.sourceMatches), shape: message.shape || "unknown", keys: message.keys || [], type: message.type || "unknown" });
+        if (message.sourceMatches || message.origin?.endsWith("ikeepay.com")) log("message-ignored", { origin: message.origin || "invalid", sourceMatches: Boolean(message.sourceMatches), shape: message.shape || "unknown", keys: message.keys || [], fields: message.fields || null, type: message.type || "unknown" });
         return;
       }
-      log("message-received", { origin: message.origin, sourceMatches: message.sourceMatches, shape: message.shape, keys: message.keys, type: message.type });
+      log("message-received", { origin: message.origin, sourceMatches: message.sourceMatches, shape: message.shape, keys: message.keys, fields: message.fields, type: message.type });
       if (message.type === "ikeepay-close") {
         removeListeners();
         closeModal();
@@ -226,7 +238,7 @@ import { validateIkeepayCheckoutUrl, redactIkeepayCheckoutUrl, describeIkeepayMe
     logCheckoutResponse(status, data);
     if (status === 401) return say("", true, loginLinks(product));
     if (!data.ok) return say(inlineCheckoutMessage(checkoutFailureKind(status), data.ref), true);
-    if (data.mode === "inline" && data.ref && typeof data.payment_url === "string") return openInlineCheckout(data.ref, data.payment_url, data.page);
+    if (data.mode === "inline" && data.ref && typeof data.payment_url === "string") return openInlineCheckout(data.ref, data.payment_url, data.page, data);
     if (data.mode === "redirect" && typeof data.url === "string" && /^https:\/\//i.test(data.url)) return window.location.assign(data.url);
     say(data.message || "Cette commande ne peut pas être relancée depuis la page de suivi.", true);
   }
@@ -251,7 +263,7 @@ import { validateIkeepayCheckoutUrl, redactIkeepayCheckoutUrl, describeIkeepayMe
       return say(inlineCheckoutMessage(checkoutFailureKind(status), data.ref), true);
     }
     if (data.mode === "inline" && typeof data.ref === "string" && typeof data.payment_url === "string") {
-      openInlineCheckout(data.ref, data.payment_url, data.page);
+      openInlineCheckout(data.ref, data.payment_url, data.page, data);
       return;
     }
     if (data.mode === "redirect" && typeof data.url === "string" && /^https:\/\//i.test(data.url)) {
@@ -275,10 +287,12 @@ import { validateIkeepayCheckoutUrl, redactIkeepayCheckoutUrl, describeIkeepayMe
   async function init() {
     // Show existing licences even when no payment provider is configured.
     loadMyLicences();
-    const [configResult, catalogResult] = await Promise.all([
+    const [configResult, catalogResult, rateResult] = await Promise.all([
       requestJson("/api/payments/config"),
       requestJson("/api/catalog"),
+      getUsdXofRate(),
     ]);
+    usdXofRate = rateResult;
     const config = configResult.data;
     if (typeof config.supportUrl === "string" && /^https:\/\//i.test(config.supportUrl)) supportUrl = config.supportUrl;
     const catalogData = catalogResult.data;
@@ -350,6 +364,9 @@ import { validateIkeepayCheckoutUrl, redactIkeepayCheckoutUrl, describeIkeepayMe
     trackingPanel.replaceChildren();
     trackingPanel.append(trackingElement("p", `Commande ${data.ref}`, "analysis-kicker"));
     trackingPanel.append(trackingElement("p", `Total : ${formatMoney(data.total, data.currency)}`));
+    if (Number.isFinite(Number(data.paymentAmountUsd)) && String(data.paymentCurrency).toUpperCase() === "USD") {
+      trackingPanel.append(trackingElement("p", `Montant demandé à iKeePay : ${formatUsdPrice(data.paymentAmountUsd)} · taux ${Number(data.exchangeRate).toFixed(6)} USD/XOF · référence BCEAO du ${data.exchangeRateTimestamp ? new Date(data.exchangeRateTimestamp).toLocaleDateString("fr-FR") : "date inconnue"}.`));
+    }
     const actions = document.createElement("div");
     actions.className = "ikeepay-tracking-actions";
     if (data.status === "paid") {
@@ -499,6 +516,7 @@ import { validateIkeepayCheckoutUrl, redactIkeepayCheckoutUrl, describeIkeepayMe
     const panel = document.querySelector("[data-my-licences]");
     const list = document.querySelector("[data-my-licences-list]");
     if (!panel || !list) return;
+    if (!usdXofRate) usdXofRate = await getUsdXofRate();
     const { status, data } = await requestJson("/api/payments/my-orders");
     if (status !== 200 || !data.ok) return;
     const orders = (data.orders || []).filter((order) => /^(smc_license|pack[-_])/.test(String(order.product)));
@@ -521,7 +539,7 @@ import { validateIkeepayCheckoutUrl, redactIkeepayCheckoutUrl, describeIkeepayMe
       card.className = "smc-licence-card";
       const date = new Date(order.createdAt);
       const when = Number.isNaN(date.getTime()) ? "" : ` du ${date.toLocaleDateString("fr-FR")}`;
-      card.textContent = `Commande ${order.id}${when} : ${ORDER_STATUS[order.status] || order.status}.`;
+      card.textContent = `Commande ${order.id}${when} : ${formatOrderCurrency(order, usdXofRate)} · ${ORDER_STATUS[order.status] || order.status}.`;
       list.append(card);
     });
     panel.hidden = false;

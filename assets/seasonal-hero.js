@@ -1,6 +1,8 @@
+import { getUsdXofRate, renderDualCurrencyPrice } from "/assets/currency-display.mjs";
+
 (function () {
 "use strict";
-var script = document.currentScript;
+var script = document.currentScript || document.querySelector('script[src*="/assets/seasonal-hero.js"]');
 var NS = "http://www.w3.org/2000/svg";
 var uid = 0;
 
@@ -246,7 +248,6 @@ var PRODUCTS = [
   { id: "premium_monthly", title: "Abonnement Oracle Premium", text: "Analyses, signaux et tableau de bord complets sur votre espace membre.", href: "/#pricing", cta: "Voir l'abonnement" },
   { id: "smc_license", title: "Licence Advanced SMC Suite", text: "L'indicateur MetaTrader 5, acheté à part : compatible avec l'abonnement.", href: "/indicateur-smc.html#licence", cta: "Voir la licence" },
 ];
-function money(a, c) { try { return new Intl.NumberFormat("fr-FR", { style: "currency", currency: c, maximumFractionDigits: 0 }).format(a); } catch (e) { return a + " " + c; } }
 function cardsBlock(prices) {
   return el("div", { "class": "sh-cards" }, PRODUCTS.map(function (p) {
     var price = el("span", { "class": "sh-price" }); prices[p.id] = price;
@@ -254,15 +255,30 @@ function cardsBlock(prices) {
   }));
 }
 function loadPrices(prices) {
-  fetch("/api/catalog", { credentials: "omit" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+  Promise.all([
+    fetch("/api/catalog", { credentials: "omit", cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+    getUsdXofRate(),
+  ]).then(function (results) {
+    var d = results[0], rate = results[1];
     if (!d || !Array.isArray(d.products)) return;
     d.products.forEach(function (p) {
       var t = prices[p.id];
-      if (!t || !(p.amount > 0)) return;
+      if (!t || !(p.amount >= 0)) return;
       var now = p.discountedAmount > 0 && p.discountedAmount < p.amount ? p.discountedAmount : p.amount;
       t.textContent = "";
-      if (now !== p.amount) t.appendChild(el("s", { text: money(p.amount, p.currency) }));
-      t.appendChild(document.createTextNode(money(now, p.currency)));
+      if (String(p.currency).toUpperCase() === "XOF") {
+        if (now !== p.amount) {
+          var oldPrice = el("s", { "class": "sh-price-before" });
+          renderDualCurrencyPrice(oldPrice, p.amount, rate);
+          t.appendChild(oldPrice);
+        }
+        var activePrice = el("span", { "class": "sh-price-current" });
+        renderDualCurrencyPrice(activePrice, now, rate);
+        t.appendChild(activePrice);
+      } else {
+        if (now !== p.amount) t.appendChild(el("s", { text: p.amount + " " + p.currency }));
+        t.appendChild(document.createTextNode(now + " " + p.currency));
+      }
     });
   }).catch(function () {});
 }

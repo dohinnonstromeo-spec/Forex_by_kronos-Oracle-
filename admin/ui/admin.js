@@ -18,6 +18,28 @@ const $ = (s) => document.querySelector(s);
 const fmt = (d) => (d ? new Date(d).toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" }) : "—");
 const money = (n) => new Intl.NumberFormat("fr-FR", { style: "currency", currency: CUR, maximumFractionDigits: 0 }).format(Number(n) || 0);
 const num = (n) => new Intl.NumberFormat("fr-FR").format(Number(n) || 0);
+const usdMoney = (n) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(n) || 0);
+let currencyRatePromise = null;
+const getCurrencyRate = () => {
+  if (!currencyRatePromise) currencyRatePromise = fetch("/api/currency/usd-xof", { credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(8000) })
+    .then((r) => r.ok ? r.json() : null).then((d) => {
+      const rate = Number(d?.usdPerXof), xofPerUsd = Number(d?.xofPerUsd);
+      return d?.ok && Number.isFinite(rate) && rate > 0 && rate < 0.01 && Number.isFinite(xofPerUsd) && xofPerUsd >= 100 && xofPerUsd <= 10000
+        ? { usdPerXof: rate, publishedAt: d.publishedAt } : null;
+    }).catch(() => null);
+  return currencyRatePromise;
+};
+const dualMoney = (n, rate) => `${money(n)} · ${rate ? `équivalent indicatif : ≈ ${usdMoney(Math.round((Number(n) * rate.usdPerXof + Number.EPSILON) * 100) / 100)}` : "équivalent indicatif en USD temporairement indisponible"}`;
+const orderMoney = (order) => {
+  const xof = order?.originalAmountXof ?? (String(order?.currency || "").toUpperCase() === "XOF" ? order?.amount : null);
+  if (xof === null || xof === undefined) return money(order?.amount, order?.currency || "XOF");
+  const usd = Number(order?.paymentAmountUsd);
+  if (String(order?.paymentCurrency || "").toUpperCase() === "USD" && Number.isFinite(usd)) {
+    const rate = Number(order.exchangeRate);
+    return `${money(xof)} · demandé à iKeePay : ${usdMoney(usd)} · ${Number.isFinite(rate) && rate > 0 ? `taux ${rate.toFixed(6)} USD/XOF` : "taux non enregistré"}`;
+  }
+  return `${money(xof)} · montant USD historique non enregistré`;
+};
 
 /* ---------- Données de démonstration (mode démo uniquement) ---------- */
 const ago = (m) => new Date(Date.now() - m * 60000).toISOString();
@@ -162,9 +184,9 @@ async function members(m) {
 
 /* ---------- Catalogue & Promotions ---------- */
 const KINDS = { premium_days: "Abonnement premium", mt5_license: "Licence MT5", pack_premium_smc: "Pack Premium + licence SMC", manual: "Livraison manuelle" };
-const CURRENCIES = [["XOF", "XOF — Franc CFA (seule devise acceptée par iKeePay)"], ["EUR", "EUR — Euro"], ["USD", "USD — Dollar US"]];
+const CURRENCIES = [["XOF", "XOF — Franc CFA (devise commerciale de référence)"], ["EUR", "EUR — Euro"], ["USD", "USD — Dollar US"]];
 
-function productForm(p, reload, all = []) {
+function productForm(p, reload, all = [], rate = null) {
   const f = {
     label: h("input", { value: p.label || "" }), description: h("input", { value: p.description || "" }),
     kind: sel(Object.entries(KINDS), p.kind || "manual"), days: h("input", { type: "number", min: "0", value: p.days ?? 30 }),
@@ -176,9 +198,10 @@ function productForm(p, reload, all = []) {
   const preview = h("p", { class: "sub" });
   const drawPreview = () => {
     const sale = Number(f.amount.value), was = Number(f.compareAt.value);
+    const saleText = f.currency.value === "XOF" && sale > 0 ? dualMoney(sale, rate) : (sale > 0 ? num(sale) + " " + f.currency.value : "—");
     preview.textContent = sale > 0 && was > sale
-      ? "Aperçu : " + num(was) + " (barré) → " + num(sale) + " " + f.currency.value + "  ·  badge -" + Math.round((1 - sale / was) * 100) + " %"
-      : "Aperçu : " + (sale > 0 ? num(sale) + " " + f.currency.value : "—") + (f.compareAt.value && !(was > sale) ? "  ·  le prix barré doit être supérieur au prix de vente" : "");
+      ? "Aperçu : " + (f.currency.value === "XOF" ? dualMoney(was, rate) : num(was) + " " + f.currency.value) + " (barré) → " + saleText + "  ·  badge -" + Math.round((1 - sale / was) * 100) + " %"
+      : "Aperçu : " + saleText + (f.compareAt.value && !(was > sale) ? "  ·  le prix barré doit être supérieur au prix de vente" : "");
   };
   [f.amount, f.compareAt, f.currency].forEach((x) => x.addEventListener("input", drawPreview));
   drawPreview();
@@ -220,7 +243,7 @@ function promoForm(p, products, reload) {
 
 async function catalog(m) {
   skeletons(m);
-  const d = await api("/api/admin/v2/catalog"); m.replaceChildren();
+  const [d, rate] = await Promise.all([api("/api/admin/v2/catalog"), getCurrencyRate()]); m.replaceChildren();
   const reload = () => { m.replaceChildren(); catalog(m); };
   const now = Date.now();
   const promoState = (p) => (!p.active ? ["En pause", ""] : p.endsAt && new Date(p.endsAt) < now ? ["Terminée", ""] : p.startsAt && new Date(p.startsAt) > now ? ["Programmée", "soon"] : ["En cours", "gold"]);
@@ -228,9 +251,9 @@ async function catalog(m) {
   m.append(h("div", { class: "hero" }, h("p", { class: "eyebrow" }, "Pilotage"), h("h1", {}, "Catalogue & Promotions"),
     h("p", { class: "sub" }, "Vos services, leurs prix et vos offres. Le prix final est toujours calculé par le serveur.")));
   m.append(card("Services en vente",
-    h("div", { class: "row", style: "margin-bottom:12px" }, h("button", { class: "btn gold", onclick: () => productForm({}, reload, d.products) }, "+ Nouveau service")),
-    table(["Service", "Livraison", "Prix (barré → vente)", "Statut"], d.products.map((p) => h("tr", { class: "click", onclick: () => productForm(p, reload, d.products) },
-      td(p.label), td(KINDS[p.kind] || p.kind), td((p.compareAt ? num(p.compareAt) + " → " : "") + num(p.amount) + " " + p.currency + (p.compareAt ? "  (-" + Math.round((1 - p.amount / p.compareAt) * 100) + " %)" : "")),
+    h("div", { class: "row", style: "margin-bottom:12px" }, h("button", { class: "btn gold", onclick: () => productForm({}, reload, d.products, rate) }, "+ Nouveau service")),
+    table(["Service", "Livraison", "Prix (barré → vente)", "Statut"], d.products.map((p) => h("tr", { class: "click", onclick: () => productForm(p, reload, d.products, rate) },
+      td(p.label), td(KINDS[p.kind] || p.kind), td(p.currency === "XOF" ? `${p.compareAt ? `${dualMoney(p.compareAt, rate)} → ` : ""}${dualMoney(p.amount, rate)}` : (p.compareAt ? num(p.compareAt) + " → " : "") + num(p.amount) + " " + p.currency + (p.compareAt ? "  (-" + Math.round((1 - p.amount / p.compareAt) * 100) + " %)" : "")),
       h("td", {}, h("span", { class: "badge" + (p.active ? " gold" : "") }, p.active ? "En vente" : "Masqué")))))));
   m.append(card("Promotions",
     h("div", { class: "row", style: "margin-bottom:12px" }, h("button", { class: "btn gold", onclick: () => promoForm({}, d.products, reload) }, "+ Nouvelle promotion")),
@@ -292,7 +315,7 @@ function visibleViews() {
 }
 
 /* ---------- Modules additionnels (Contenu, Médias, Thèmes du site, Finance, Licences, Robot, Sécurité) ---------- */
-if (window.CC_MODULES) Object.assign(VIEWS, window.CC_MODULES({ h, $, fmt, money, num, api, toast, card, table, td, modal, confirmBox, act, field, sel, skeletons, state, render: () => render(), applyTheme, THEMES }));
+if (window.CC_MODULES) Object.assign(VIEWS, window.CC_MODULES({ h, $, fmt, money, num, orderMoney, getCurrencyRate, api, toast, card, table, td, modal, confirmBox, act, field, sel, skeletons, state, render: () => render(), applyTheme, THEMES }));
 
 /* ---------- Coque : menu, barre du haut, palette, routeur ---------- */
 function shell() {

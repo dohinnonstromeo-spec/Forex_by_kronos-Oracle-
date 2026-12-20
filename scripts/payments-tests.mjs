@@ -12,6 +12,8 @@ import { createPaymentRoutes, PAYMENT_SCHEMA_STATEMENTS, resolveProducts } from 
 import { computeWebhookSignature, resolvePaymentProvider, verifyHmacSignature } from "../payment-providers.mjs";
 import { buildLicenceConfig, isLicenceExpired, validateLicenceInput } from "../licences.mjs";
 import { validateIkeepayCheckoutUrl, redactIkeepayCheckoutUrl, describeIkeepayMessage, inlineCheckoutMessage, checkoutFailureKind, classifyIframeLoad } from "../assets/ikeepay-inline.mjs";
+import { convertXofToUsd, createUsdXofRateService, parseBceaoUsdXof } from "../currency.mjs";
+import { formatDualCurrencyText, formatOrderCurrency } from "../assets/currency-display.mjs";
 
 // ---------- licences ----------
 
@@ -83,9 +85,11 @@ function setup(envOverrides = {}, { loggedIn = true, admin = true } = {}) {
   db.prepare("INSERT INTO users (id,name,email) VALUES (?,?,?)").run("u2", "Autre Test", "autre@test.dev");
   PAYMENT_SCHEMA_STATEMENTS.forEach((statement) => db.exec(statement));
   const premiumCalls = [];
+  const testRate = { xofPerUsd: 612.81, usdPerXof: 1 / 612.81, source: "test:bceao", publishedAt: "2026-12-18T00:00:00.000Z", fetchedAt: "2026-12-20T00:00:00.000Z" };
   const state = { body: {}, loggedIn, adminLoggedIn: false, userId: "u1", userEmail: "ama@test.dev", plan: "free", role: "user", admin, audit: [], adminAuthStatus: 403, blockAdminFinance: false };
   const routes = createPaymentRoutes({
     env: envOverrides,
+    usdXofRateService: { getCurrentExchangeRate: async () => testRate },
     sqlRun: async (sql, params = []) => db.prepare(sql).run(...params),
     sqlGet: async (sql, params = []) => db.prepare(sql).get(...params) || null,
     sqlAll: async (sql, params = []) => db.prepare(sql).all(...params),
@@ -190,8 +194,8 @@ test("iKeePay inline checkout returns the public checkout URL and creates no ord
   assert.equal(url.origin, "https://ikeepay.com");
   assert.equal(url.pathname, "/checkout/v1/inline");
   assert.equal(url.searchParams.get("pk"), "pk_public_test");
-  assert.equal(url.searchParams.get("amount"), "19900");
-  assert.equal(url.searchParams.get("currency"), "XOF");
+  assert.equal(url.searchParams.get("amount"), "32.47");
+  assert.equal(url.searchParams.get("currency"), "USD");
   assert.equal(url.searchParams.get("order_id"), checkout.res.body.ref);
   assert.equal(url.searchParams.get("email"), "ama@test.dev");
   // La licence SMC a sa propre page de suivi : jamais celle de l'abonnement Premium.
@@ -199,9 +203,36 @@ test("iKeePay inline checkout returns the public checkout URL and creates no ord
   assert.equal(checkout.res.body.page, "/indicateur-smc");
   assert.equal(checkout.res.body.amount, 19900);
   assert.equal(checkout.res.body.currency, "XOF");
+  assert.equal(checkout.res.body.paymentAmountUsd, 32.47);
+  assert.equal(checkout.res.body.paymentCurrency, "USD");
+  assert.equal(checkout.res.body.exchangeRateSource, "test:bceao");
+  const provider = resolvePaymentProvider({ PAYMENT_PROVIDER: "ikeepay_inline", IKEEPAY_PUBLIC_KEY: "pk_public_test" });
+  const fractionalCentAmount = await provider.createCheckout({
+    order: { id: "ord_0123456789abcdef", amount: 0.29, currency: "USD" },
+    user: { email: "ama@test.dev" }, returnUrl: "https://site.test/paiement?ref=ord_0123456789abcdef",
+  });
+  assert.equal(new URL(fractionalCentAmount.url).searchParams.get("amount"), "0.29");
+  await assert.rejects(provider.createCheckout({ order: { id: "ord_0123456789abcdef", amount: 0.291, currency: "USD" }, user: {}, returnUrl: "https://site.test/paiement" }), /ikeepay_inline_requires_usd_cents/);
   assert.doesNotMatch(checkout.res.body.payment_url, /never-in-url/);
   assert.deepEqual(await resolvePaymentProvider({ PAYMENT_PROVIDER: "ikeepay_inline", IKEEPAY_PUBLIC_KEY: "pk_public_test" }).verifyTransaction(), { enabled: false, verified: false });
-  assert.equal(ctx.db.prepare("SELECT status FROM payment_orders WHERE id=?").get(checkout.res.body.ref).status, "pending");
+  const stored = ctx.db.prepare("SELECT status,amount,currency,original_amount_xof,payment_amount_usd,payment_currency,exchange_rate,exchange_rate_source,exchange_rate_timestamp FROM payment_orders WHERE id=?").get(checkout.res.body.ref);
+  assert.equal(stored.status, "pending");
+  assert.equal(stored.amount, 19900);
+  assert.equal(stored.currency, "XOF");
+  assert.equal(stored.original_amount_xof, 19900);
+  assert.equal(stored.payment_amount_usd, 32.47);
+  assert.equal(stored.payment_currency, "USD");
+  assert.equal(stored.exchange_rate_source, "test:bceao");
+});
+
+test("API de taux public renvoie la source BCEAO, la date publiée et un taux unique partagé", async () => {
+  const ctx = setup();
+  const response = await ctx.call("GET", "/api/currency/usd-xof");
+  assert.equal(response.res.status, 200);
+  assert.equal(response.res.body.xofPerUsd, 612.81);
+  assert.equal(response.res.body.usdPerXof, 1 / 612.81);
+  assert.equal(response.res.body.source, "test:bceao");
+  assert.equal(response.res.body.publishedAt, "2026-12-18T00:00:00.000Z");
 });
 
 test("iKeePay inline diagnostics redact URLs and distinguish close, trusted messages, failures, and redirects", () => {
@@ -220,6 +251,11 @@ test("iKeePay inline diagnostics redact URLs and distinguish close, trusted mess
   assert.match(inlineCheckoutMessage("provider-close", "ord_support"), /fermée.*Aucun paiement n'est confirmé.*ord_support/);
   assert.match(inlineCheckoutMessage("user-close", "ord_support"), /fermée.*Aucun paiement n'est confirmé.*ord_support/);
   assert.equal(event("https://ikeepay.com", { type: "ikeepay-success" }).type, "ikeepay-success");
+  const structured = event("https://ikeepay.com", { event: "checkout.closed", status: "cancelled" });
+  assert.deepEqual(structured.fields, { type: null, event: "checkout.closed", status: "cancelled" }, "object message fields are inspected without treating status as payment proof");
+  assert.equal(structured.type, "unknown", "unconfirmed provider event names never trigger payment handling");
+  assert.equal(event("https://ikeepay.com", { status: "client@example.test" }).fields.status, "[redacted:string]", "unexpected personal-looking values are redacted");
+  assert.equal(event("https://ikeepay.com", { status: "pk_secretvalue" }).fields.status, "[redacted:string]", "key-like values are redacted");
   assert.equal(event("https://evil.example", "ikeepay-success").trusted, false, "untrusted message is ignored");
   assert.equal(event("https://ikeepay.com", { payload: "unknown shape" }).type, "unknown", "malformed or unknown message is not treated as success");
   assert.equal(event("https://ikeepay.com", "ikeepay-success", {}).trusted, false, "message source must be the iframe");
@@ -272,32 +308,39 @@ test("iKeePay claim is owner-only, rate-limited, idempotent, and never delivers"
   assert.equal(paidStatus.res.body.delivery.kind, "smc_license");
 });
 
-test("iKeePay inline webhook requires token and exact XOF amount, then delivers only once", async () => {
+test("iKeePay inline webhook requires token and exact USD snapshot, then delivers only once", async () => {
   const ctx = setup({ PAYMENT_PROVIDER: "ikeepay_inline", IKEEPAY_PUBLIC_KEY: "pk_public_test", IKEEPAY_WEBHOOK_TOKEN: "inline-token" });
   const createOrder = async () => (await ctx.call("POST", "/api/payments/checkout", { body: { product: "smc_license" } })).res.body.ref;
   const missingAmountRef = await createOrder();
-  const missingAmountBody = JSON.stringify({ reference: missingAmountRef, status: "success", currency: "XOF" });
+  const missingAmountBody = JSON.stringify({ reference: missingAmountRef, status: "success", currency: "USD" });
   assert.equal((await ctx.call("POST", "/api/payments/webhook", { rawBody: missingAmountBody })).res.status, 401);
   const missingAmount = await ctx.call("POST", "/api/payments/webhook?k=inline-token", { rawBody: missingAmountBody });
   assert.equal(missingAmount.res.body.review, true);
   assert.equal(ctx.db.prepare("SELECT status FROM payment_orders WHERE id=?").get(missingAmountRef).status, "review");
 
+  const fractionalAmountRef = await createOrder();
+  const fractionalAmount = await ctx.call("POST", "/api/payments/webhook?k=inline-token", {
+    rawBody: JSON.stringify({ reference: fractionalAmountRef, status: "success", amount: 32.471, currency: "USD" }),
+  });
+  assert.equal(fractionalAmount.res.body.review, true);
+  assert.equal(ctx.db.prepare("SELECT status FROM payment_orders WHERE id=?").get(fractionalAmountRef).status, "review");
+
   const wrongAmountRef = await createOrder();
   const wrongAmount = await ctx.call("POST", "/api/payments/webhook?k=inline-token", {
-    rawBody: JSON.stringify({ reference: wrongAmountRef, status: "success", amount: 19901, currency: "XOF" }),
+    rawBody: JSON.stringify({ reference: wrongAmountRef, status: "success", amount: 32.48, currency: "USD" }),
   });
   assert.equal(wrongAmount.res.body.review, true);
   assert.equal(ctx.db.prepare("SELECT status FROM payment_orders WHERE id=?").get(wrongAmountRef).status, "review");
 
   const wrongCurrencyRef = await createOrder();
   const wrongCurrency = await ctx.call("POST", "/api/payments/webhook?k=inline-token", {
-    rawBody: JSON.stringify({ reference: wrongCurrencyRef, status: "success", amount: 19900, currency: "EUR" }),
+    rawBody: JSON.stringify({ reference: wrongCurrencyRef, status: "success", amount: 32.47, currency: "XOF" }),
   });
   assert.equal(wrongCurrency.res.body.review, true);
   assert.equal(ctx.db.prepare("SELECT status FROM payment_orders WHERE id=?").get(wrongCurrencyRef).status, "review");
 
   const paidRef = await createOrder();
-  const paidBody = JSON.stringify({ reference: paidRef, status: "success", amount: 19900, currency: "XOF" });
+  const paidBody = JSON.stringify({ reference: paidRef, status: "success", amount: 32.47, currency: "USD" });
   const paid = await ctx.call("POST", "/api/payments/webhook?k=inline-token", { rawBody: paidBody });
   assert.equal(paid.res.status, 200);
   assert.equal((await ctx.call("POST", "/api/payments/webhook?k=inline-token", { rawBody: paidBody })).res.status, 200);

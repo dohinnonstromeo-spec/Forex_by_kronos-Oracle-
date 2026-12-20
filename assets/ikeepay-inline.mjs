@@ -23,10 +23,20 @@ export function describeIkeepayMessage(event, frameWindow) {
   const sourceMatches = event.source === frameWindow;
   const shape = typeof event.data === "string" ? "string" : (event.data && typeof event.data === "object" ? "object" : typeof event.data);
   const keys = shape === "object" ? Object.keys(event.data).slice(0, 12) : [];
+  const safeField = (value) => {
+    if (value == null) return null;
+    if (typeof value !== "string" || !/^[a-z][a-z0-9_.-]{0,39}$/i.test(value) || /(?:pk|sk|tok|key|token|secret)[_-]/i.test(value)) return `[redacted:${typeof value}]`;
+    return value;
+  };
+  const fields = shape === "object" ? {
+    type: safeField(event.data.type),
+    event: safeField(event.data.event),
+    status: safeField(event.data.status),
+  } : { type: shape === "string" ? safeField(event.data) : null, event: null, status: null };
   const rawType = typeof event.data === "string" ? event.data : event.data?.type ?? event.data?.event;
   const type = ["ikeepay-close", "ikeepay-success"].includes(rawType)
     ? rawType : "unknown";
-  return { trusted: trustedOrigin && sourceMatches, origin: event.origin, sourceMatches, shape, keys, type };
+  return { trusted: trustedOrigin && sourceMatches, origin: event.origin, sourceMatches, shape, keys, fields, type };
 }
 
 export function inlineCheckoutMessage(kind, ref) {

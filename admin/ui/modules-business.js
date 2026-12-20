@@ -2,7 +2,7 @@
 const prev = window.CC_MODULES;
 window.CC_MODULES = function (C) {
 "use strict";
-const { h, fmt, num, api, toast, card, table, td, modal, confirmBox, field, sel, skeletons, state } = C;
+const { h, fmt, num, orderMoney, api, toast, card, table, td, modal, confirmBox, field, sel, skeletons, state } = C;
 const base = prev ? prev(C) : {};
 const DAY = 864e5;
 
@@ -90,11 +90,11 @@ async function finance(m) {
 
   const detail = (o) => {
     const meta = o.meta || {};
-    const rows = [["Commande", o.id], ["Client", [o.userName, o.userEmail].filter(Boolean).join(" · ") || "—"], ["Service", o.product], ["Montant", money(o.amount, o.currency)], ["Statut", (ST[o.status] || [o.status])[0]], ["Fournisseur", o.provider], ["Créée", fmt(o.createdAt)], ["Payée", fmt(o.paidAt)], ["Livrée", fmt(o.fulfilledAt)]];
+    const rows = [["Commande", o.id], ["Client", [o.userName, o.userEmail].filter(Boolean).join(" · ") || "—"], ["Service", o.product], ["Montant", orderMoney(o)], ["Statut", (ST[o.status] || [o.status])[0]], ["Fournisseur", o.provider], ["Créée", fmt(o.createdAt)], ["Payée", fmt(o.paidAt)], ["Livrée", fmt(o.fulfilledAt)]];
     if (meta.promoCode) rows.push(["Code promo", meta.promoCode]);
     if (meta.discount) rows.push(["Remise", money(meta.discount, o.currency)]);
     const open = o.status === "pending" || o.status === "review";
-    const close = modal([h("p", { class: "eyebrow" }, "Commande"), h("h2", {}, money(o.amount, o.currency)),
+    const close = modal([h("p", { class: "eyebrow" }, "Commande"), h("h2", {}, orderMoney(o)),
       ...rows.map(([k, v]) => h("div", { class: "kv" }, h("span", {}, k), h("b", {}, v || "—"))),
       open ? h("p", { class: "sub", style: "margin-top:14px" }, "« Marquer payée » active immédiatement le service chez le client. Ne l'utilisez qu'après avoir vérifié le paiement chez ikeepay.") : "",
       h("div", { class: "row", style: "margin-top:16px" },
@@ -106,7 +106,7 @@ async function finance(m) {
     chips.replaceChildren(...[["all", "Toutes"], ...Object.entries(ST).map(([k, v]) => [k, v[0]])].map(([k, l]) => h("button", { class: "chip" + (k === st ? " on" : ""), onclick: () => { st = k; draw(); } }, l)),
       h("button", { class: "chip", style: "margin-left:auto", onclick: () => downloadCsv("commandes.csv", [["Date", "Client", "Email", "Service", "Montant", "Devise", "Statut", "Fournisseur", "Commande"], ...filtered().map((o) => [o.createdAt, o.userName, o.userEmail, o.product, o.amount, o.currency, o.status, o.provider, o.id])]) }, "Exporter en CSV"));
     box.replaceChildren(card("", table(["Date", "Client", "Service", "Montant", "Statut", "Fournisseur"], filtered().map((o) =>
-      h("tr", { class: "click", onclick: () => detail(o) }, td(fmt(o.createdAt)), td(o.userName || o.userEmail), td(o.product), td(money(o.amount, o.currency)),
+      h("tr", { class: "click", onclick: () => detail(o) }, td(fmt(o.createdAt)), td(o.userName || o.userEmail), td(o.product), td(orderMoney(o)),
         h("td", {}, h("span", { class: "badge " + (ST[o.status] || ["", ""])[1] }, (ST[o.status] || [o.status])[0])), td(o.provider))))));
   };
   q.addEventListener("input", draw); draw(); m.append(q, chips, box);

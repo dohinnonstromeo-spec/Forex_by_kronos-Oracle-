@@ -239,11 +239,11 @@ export function resolvePaymentProvider(env = {}) {
       name, mode: "inline", publicKey, isConfigured: () => configured,
       async createCheckout({ order, user, returnUrl }) {
         const amount = Number(order.amount);
-        if (String(order.currency).toUpperCase() !== "XOF" || !Number.isSafeInteger(amount) || amount < 1) {
-          throw new Error("ikeepay_inline_requires_integer_xof");
+        if (String(order.currency).toUpperCase() !== "USD" || !Number.isFinite(amount) || amount <= 0 || Math.abs(amount * 100 - Math.round(amount * 100)) > 1e-7) {
+          throw new Error("ikeepay_inline_requires_usd_cents");
         }
         const params = new URLSearchParams({
-          pk: publicKey, amount: String(amount), currency: "XOF", order_id: order.id,
+          pk: publicKey, amount: amount.toFixed(2), currency: "USD", order_id: order.id,
           email: String(user?.email || ""), redirect_url: returnUrl,
         });
         return { url: `https://ikeepay.com/checkout/v1/inline?${params}` };

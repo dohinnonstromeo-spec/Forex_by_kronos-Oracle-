@@ -224,6 +224,16 @@ test("paiement iKeePay inline : iframe restreinte, messages d'origine vérifiée
   assert.match(css, /\.ikeepay-modal[^\n]*height:min\(85vh/);
 });
 
+test("Command Center : catalogue et historique de paiement affichent XOF et snapshot USD sans recalculer les anciennes commandes", async () => {
+  const admin = await read("admin/ui/admin.js");
+  const business = await read("admin/ui/modules-business.js");
+  assert.match(admin, /fetch\("\/api\/currency\/usd-xof"/);
+  assert.match(admin, /équivalent indicatif/);
+  assert.match(admin, /paymentAmountUsd/);
+  assert.match(admin, /montant USD historique non enregistré/);
+  assert.match(business, /orderMoney\(o\)/);
+});
+
 test("campagnes : design public limité aux deux pages prévues et module admin chargé", async () => {
   const home = await read("index.html");
   const smc = await read("indicateur-smc.html");

@@ -535,6 +535,12 @@ async function ensureRelationalTablesImpl() {
   }
   // Prix barré (ancien prix) affiché à côté du prix de vente, géré depuis l'admin.
   await ensureColumn("catalog_products", "compare_at real");
+  await ensureColumn("payment_orders", "original_amount_xof real");
+  await ensureColumn("payment_orders", "payment_amount_usd real");
+  await ensureColumn("payment_orders", "payment_currency text");
+  await ensureColumn("payment_orders", "exchange_rate real");
+  await ensureColumn("payment_orders", "exchange_rate_source text");
+  await ensureColumn("payment_orders", "exchange_rate_timestamp text");
   // Tarifs de fin d'année, appliqués UNE seule fois puis pilotés depuis l'admin
   // (Catalogue & Promos). Les lignes déjà dotées d'un prix barré ne sont jamais touchées.
   const noelPrices = await sqlGet("SELECT name FROM schema_migrations WHERE name = ?", ["catalog-noel-2026-prices"]);

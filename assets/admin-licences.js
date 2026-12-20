@@ -1,3 +1,5 @@
+import { getUsdXofRate, formatOrderCurrency } from "/assets/currency-display.mjs";
+
 // Administration des commandes et des licences MT5.
 // Tout le texte venant de la base (noms, emails, WhatsApp) est inséré avec
 // textContent : jamais de innerHTML, pour qu'un nom piégé ne puisse rien exécuter.
@@ -66,7 +68,10 @@
 
   async function loadOrders() {
     const status = orderFilter.value;
-    const data = await api(`/api/admin/orders${status ? `?status=${encodeURIComponent(status)}` : ""}`);
+    const [data, rate] = await Promise.all([
+      api(`/api/admin/orders${status ? `?status=${encodeURIComponent(status)}` : ""}`),
+      getUsdXofRate(),
+    ]);
     if (!data.ok) return say(data.message || data.error || "Chargement impossible.", true);
     ordersBox.replaceChildren();
     if (!data.orders.length) ordersBox.append(text("Aucune commande."));
@@ -74,7 +79,7 @@
       const parts = [
         text(order.id, true),
         text(PRODUCT_LABELS[order.product] || order.product),
-        text(`${order.amount} ${order.currency}`),
+        text(formatOrderCurrency(order, rate)),
         text(STATUS_LABELS[order.status] || order.status),
         text(order.userEmail || "compte inconnu"),
         text(formatDate(order.createdAt)),

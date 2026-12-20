@@ -16,6 +16,7 @@
 import { randomBytes } from "node:crypto";
 import { resolvePaymentProvider, resolveSupportUrl } from "./payment-providers.mjs";
 import { validateLicenceInput, buildLicenceConfig, licenceConfigFilename } from "./licences.mjs";
+import { convertXofToUsd, createUsdXofRateService } from "./currency.mjs";
 
 const PRODUCT_DEFINITIONS = {
   premium_monthly: {
@@ -65,6 +66,12 @@ export const PAYMENT_SCHEMA_STATEMENTS = [
     provider text NOT NULL,
     provider_ref text,
     checkout_url text,
+    original_amount_xof real,
+    payment_amount_usd real,
+    payment_currency text,
+    exchange_rate real,
+    exchange_rate_source text,
+    exchange_rate_timestamp text,
     meta text NOT NULL DEFAULT '{}',
     created_at text NOT NULL,
     updated_at text NOT NULL,
@@ -217,6 +224,14 @@ function publicOrder(row) {
     product: row.product,
     amount: Number(row.amount),
     currency: row.currency,
+    originalAmountXof: row.original_amount_xof == null
+      ? (String(row.currency).toUpperCase() === "XOF" ? Number(row.amount) : null)
+      : Number(row.original_amount_xof),
+    paymentAmountUsd: row.payment_amount_usd == null ? null : Number(row.payment_amount_usd),
+    paymentCurrency: row.payment_currency || null,
+    exchangeRate: row.exchange_rate == null ? null : Number(row.exchange_rate),
+    exchangeRateSource: row.exchange_rate_source || null,
+    exchangeRateTimestamp: row.exchange_rate_timestamp || null,
     status: row.status,
     provider: row.provider,
     createdAt: row.created_at,
@@ -274,6 +289,7 @@ async function readRawBody(req, maxBytes = WEBHOOK_MAX_BYTES) {
 export function createPaymentRoutes(deps) {
   const { sqlRun, sqlGet, sqlAll, sendJson } = deps;
   const getProvider = () => resolvePaymentProvider(deps.env);
+  const usdXofRateService = deps.usdXofRateService || createUsdXofRateService();
   const PRODUCT_CACHE_MS = 5000;
   let productCache = null;
   let productCacheUntil = 0;
@@ -568,14 +584,38 @@ export function createPaymentRoutes(deps) {
       [session.user.id, product.id, provider.name, reuseSince],
     );
     const existingMeta = parseMeta(pendingOrder?.meta);
-    const existing = pendingOrder && existingMeta.promoId === meta.promoId && existingMeta.promoCode === meta.promoCode
+    let existing = pendingOrder && existingMeta.promoId === meta.promoId && existingMeta.promoCode === meta.promoCode
       && Math.abs(Number(pendingOrder.amount) - finalAmount) < 0.001 ? pendingOrder : null;
+    // An old XOF inline URL cannot be reused after switching iKeePay to USD.
+    // Keep that historical order untouched and create a fresh, snapshotted order.
+    if (provider.mode === "inline" && existing
+      && (String(existing.payment_currency || "").toUpperCase() !== "USD"
+        || !Number.isFinite(Number(existing.payment_amount_usd)) || Number(existing.payment_amount_usd) <= 0
+        || Number(existing.original_amount_xof) !== Number(existing.amount)
+        || !Number.isFinite(Number(existing.exchange_rate)) || Number(existing.exchange_rate) <= 0
+        || !String(existing.exchange_rate_source || "").trim()
+        || !Number.isFinite(Date.parse(existing.exchange_rate_timestamp || "")))) {
+      existing = null;
+    }
     if (existing && ["redirect", "inline"].includes(provider.mode) && existing.checkout_url) {
       if (provider.mode === "inline") {
-        deps.log?.("payments-checkout", JSON.stringify({ event: "checkout_reused", ref: existing.id, provider: provider.name, amount: Number(existing.amount), currency: existing.currency }));
-        return sendJson(res, 200, { ok: true, mode: "inline", ref: existing.id, amount: Number(existing.amount), currency: existing.currency, payment_url: existing.checkout_url, page: returnPageForKind(product.kind), reused: true });
+        deps.log?.("payments-checkout", JSON.stringify({ event: "checkout_reused", ref: existing.id, provider: provider.name, originalAmountXof: Number(existing.original_amount_xof ?? existing.amount), paymentAmountUsd: Number(existing.payment_amount_usd), paymentCurrency: existing.payment_currency, exchangeRate: Number(existing.exchange_rate), exchangeRateSource: existing.exchange_rate_source, exchangeRateTimestamp: existing.exchange_rate_timestamp }));
+        return sendJson(res, 200, { ok: true, mode: "inline", ref: existing.id, amount: Number(existing.amount), currency: existing.currency, paymentAmountUsd: Number(existing.payment_amount_usd), paymentCurrency: existing.payment_currency, exchangeRate: Number(existing.exchange_rate), exchangeRateSource: existing.exchange_rate_source, exchangeRateTimestamp: existing.exchange_rate_timestamp, payment_url: existing.checkout_url, page: returnPageForKind(product.kind), reused: true });
       }
       return sendJson(res, 200, { ok: true, orderId: existing.id, mode: "redirect", url: existing.checkout_url, reused: true });
+    }
+
+    let exchangeSnapshot = null;
+    let paymentAmountUsd = null;
+    if (provider.mode === "inline") {
+      try {
+        if (String(product.currency).toUpperCase() !== "XOF" || !Number.isSafeInteger(finalAmount) || finalAmount < 1) throw new Error("xof_product_required");
+        exchangeSnapshot = await usdXofRateService.getCurrentExchangeRate();
+        paymentAmountUsd = convertXofToUsd(finalAmount, exchangeSnapshot.usdPerXof);
+        if (!(paymentAmountUsd > 0)) throw new Error("usd_amount_below_cent");
+      } catch {
+        return sendJson(res, 503, { ok: false, error: "payment_conversion_unavailable", message: "Le taux de change USD/XOF est indisponible ou périmé. Le paiement n'a pas été créé; réessaie plus tard." });
+      }
     }
 
     const order = existing || {
@@ -585,20 +625,26 @@ export function createPaymentRoutes(deps) {
       amount: finalAmount,
       currency: product.currency,
       provider: provider.name,
+      original_amount_xof: String(product.currency).toUpperCase() === "XOF" ? finalAmount : null,
+      payment_amount_usd: paymentAmountUsd,
+      payment_currency: provider.mode === "inline" ? "USD" : product.currency,
+      exchange_rate: exchangeSnapshot?.usdPerXof ?? null,
+      exchange_rate_source: exchangeSnapshot?.source ?? null,
+      exchange_rate_timestamp: exchangeSnapshot?.publishedAt ?? null,
     };
     if (!existing) {
       const stamp = nowIso();
       await sqlRun(
-        `INSERT INTO payment_orders (id, user_id, product, amount, currency, status, provider, meta, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
-        [order.id, order.user_id, order.product, order.amount, order.currency, order.provider, JSON.stringify(meta), stamp, stamp],
+        `INSERT INTO payment_orders (id, user_id, product, amount, currency, status, provider, original_amount_xof, payment_amount_usd, payment_currency, exchange_rate, exchange_rate_source, exchange_rate_timestamp, meta, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [order.id, order.user_id, order.product, order.amount, order.currency, order.provider, order.original_amount_xof, order.payment_amount_usd, order.payment_currency, order.exchange_rate, order.exchange_rate_source, order.exchange_rate_timestamp, JSON.stringify(meta), stamp, stamp],
       );
     }
 
     const origin = deps.publicOrigin(req);
     try {
       const checkout = await provider.createCheckout({
-        order,
+        order: provider.mode === "inline" ? { ...order, amount: paymentAmountUsd, currency: "USD" } : order,
         product,
         user: session.user,
         returnUrl: provider.mode === "inline"
@@ -610,8 +656,8 @@ export function createPaymentRoutes(deps) {
         await sqlRun("UPDATE payment_orders SET checkout_url = ?, updated_at = ? WHERE id = ?", [checkout.url, nowIso(), order.id]);
         let checkoutTarget = null;
         try { const target = new URL(checkout.url); checkoutTarget = { origin: target.origin, path: target.pathname, parameterNames: [...target.searchParams.keys()] }; } catch { checkoutTarget = { invalid: true }; }
-        deps.log?.("payments-checkout", JSON.stringify({ event: "checkout_created", ref: order.id, provider: provider.name, amount: Number(order.amount), currency: order.currency, checkoutTarget }));
-        return sendJson(res, 200, { ok: true, mode: "inline", ref: order.id, amount: Number(order.amount), currency: order.currency, payment_url: checkout.url, page: returnPageForKind(product.kind) });
+        deps.log?.("payments-checkout", JSON.stringify({ event: "checkout_created", ref: order.id, provider: provider.name, originalAmountXof: Number(order.original_amount_xof), paymentAmountUsd, paymentCurrency: "USD", exchangeRate: exchangeSnapshot.usdPerXof, exchangeRateSource: exchangeSnapshot.source, exchangeRateTimestamp: exchangeSnapshot.publishedAt, checkoutTarget }));
+        return sendJson(res, 200, { ok: true, mode: "inline", ref: order.id, amount: Number(order.amount), currency: order.currency, paymentAmountUsd, paymentCurrency: "USD", exchangeRate: exchangeSnapshot.usdPerXof, exchangeRateSource: exchangeSnapshot.source, exchangeRateTimestamp: exchangeSnapshot.publishedAt, payment_url: checkout.url, page: returnPageForKind(product.kind) });
       }
       if (provider.mode === "redirect") {
         await sqlRun("UPDATE payment_orders SET checkout_url = ?, provider_ref = COALESCE(?, provider_ref), updated_at = ? WHERE id = ?", [checkout.url, checkout.providerRef || null, nowIso(), order.id]);
@@ -650,14 +696,21 @@ export function createPaymentRoutes(deps) {
     if (!order) return sendJson(res, 404, { ok: false, error: "order_not_found" });
     if (!verified.paid) return sendJson(res, 200, { ok: true, ignored: true });
 
-    const amountMismatch = !verified.amountProvided || verified.amount === null
-      || (verified.amount !== null && Math.abs(verified.amount - Number(order.amount)) > 0.01);
-    const currencyMismatch = Boolean(verified.currency && verified.currency !== String(order.currency || "").toUpperCase());
+    const inlineUsdOrder = order.provider === "ikeepay_inline";
+    const expectedAmount = inlineUsdOrder ? Number(order.payment_amount_usd) : Number(order.amount);
+    const expectedCurrency = inlineUsdOrder ? String(order.payment_currency || "").toUpperCase() : String(order.currency || "").toUpperCase();
+    const receivedCents = verified.amount === null ? NaN : Math.round(verified.amount * 100);
+    const amountMismatch = !verified.amountProvided || verified.amount === null || !Number.isFinite(expectedAmount)
+      || (inlineUsdOrder && Math.abs(verified.amount * 100 - receivedCents) > 1e-7)
+      || (verified.amount !== null && receivedCents !== Math.round(expectedAmount * 100));
+    const currencyMismatch = inlineUsdOrder
+      ? (!expectedAmount || expectedCurrency !== "USD" || String(verified.currency || "").toUpperCase() !== "USD")
+      : Boolean(verified.currency && verified.currency !== expectedCurrency);
     const productMismatch = Boolean(verified.product && verified.product !== order.product);
     if (amountMismatch || currencyMismatch || productMismatch) {
       // Montant différent de la commande : on ne livre rien automatiquement.
       await sqlRun("UPDATE payment_orders SET status = 'review', updated_at = ? WHERE id = ? AND status = 'pending'", [nowIso(), order.id]);
-      deps.log?.("payments-webhook", `montant inattendu pour la commande ${order.id}`);
+      deps.log?.("payments-webhook", JSON.stringify({ event: "payment_review", ref: order.id, provider: order.provider, expectedAmount: Number.isFinite(expectedAmount) ? expectedAmount : null, expectedCurrency, receivedAmount: verified.amount, receivedCurrency: verified.currency, amountMismatch, currencyMismatch, productMismatch }));
       return sendJson(res, 200, { ok: true, review: true });
     }
     try {
@@ -716,7 +769,10 @@ export function createPaymentRoutes(deps) {
     }
     return sendJson(res, 200, {
       ok: true, ref: order.id, product: order.product, status: order.status, page: returnPageForKind(orderKind),
-      total: Number(order.amount), currency: order.currency, payment_url: paymentUrl,
+      total: Number(order.amount), currency: order.currency, originalAmountXof: order.original_amount_xof == null ? (String(order.currency).toUpperCase() === "XOF" ? Number(order.amount) : null) : Number(order.original_amount_xof),
+      paymentAmountUsd: order.payment_amount_usd == null ? null : Number(order.payment_amount_usd), paymentCurrency: order.payment_currency || null,
+      exchangeRate: order.exchange_rate == null ? null : Number(order.exchange_rate), exchangeRateSource: order.exchange_rate_source || null, exchangeRateTimestamp: order.exchange_rate_timestamp || null,
+      payment_url: paymentUrl,
       claimedAt: parseMeta(order.meta).clientPaymentClaim?.reportedAt || null,
       delivery,
     });
@@ -976,6 +1032,22 @@ export function createPaymentRoutes(deps) {
     return sendJson(res, 200, { products: result });
   }
 
+  async function handlePublicUsdXofRate(res) {
+    try {
+      const rate = await usdXofRateService.getCurrentExchangeRate();
+      return sendJson(res, 200, {
+        ok: true,
+        xofPerUsd: rate.xofPerUsd,
+        usdPerXof: rate.usdPerXof,
+        source: rate.source,
+        publishedAt: rate.publishedAt,
+        fetchedAt: rate.fetchedAt,
+      });
+    } catch {
+      return sendJson(res, 503, { ok: false, error: "exchange_rate_unavailable" });
+    }
+  }
+
   async function handleActiveCampaign(req, res) {
     const rate = typeof deps.consumeCampaignAttempt === "function" ? await deps.consumeCampaignAttempt(req) : { ok: true };
     if (!rate?.ok) return sendJson(res, 429, { ok: false, error: "campaign_rate_limited", retryAfterSeconds: rate.retryAfterSeconds });
@@ -1181,6 +1253,7 @@ export function createPaymentRoutes(deps) {
   return async function handlePaymentRoute(req, res, url) {
     const path = url.pathname;
     const isPayments = path.startsWith("/api/payments/");
+    const isCurrencyRate = path === "/api/currency/usd-xof";
     const isPublicCatalog = path === "/api/catalog";
     const isActiveCampaign = path === "/api/campaigns/active";
     const isPromoCheck = path === "/api/promo/check";
@@ -1189,7 +1262,7 @@ export function createPaymentRoutes(deps) {
     const isAdminFinanceSummary = path === "/api/admin/v2/finance/summary";
     const isAdminOrders = path === "/api/admin/orders" || path.startsWith("/api/admin/orders/");
     const isAdminLicences = path === "/api/admin/mt5-licenses" || path.startsWith("/api/admin/mt5-licenses/");
-    if (!isPayments && !isPublicCatalog && !isActiveCampaign && !isPromoCheck && !isAdminCampaigns && !isAdminCatalog && !isAdminOrders && !isAdminLicences && !isAdminFinanceSummary) return false;
+    if (!isPayments && !isCurrencyRate && !isPublicCatalog && !isActiveCampaign && !isPromoCheck && !isAdminCampaigns && !isAdminCatalog && !isAdminOrders && !isAdminLicences && !isAdminFinanceSummary) return false;
 
     await deps.ensureTables();
     await ensureCatalogSeed();
@@ -1199,6 +1272,11 @@ export function createPaymentRoutes(deps) {
     if (isPublicCatalog) {
       if (method !== "GET") return notAllowed(), true;
       await handlePublicCatalog(res);
+      return true;
+    }
+    if (isCurrencyRate) {
+      if (method !== "GET") return notAllowed(), true;
+      await handlePublicUsdXofRate(res);
       return true;
     }
     if (isActiveCampaign) {
