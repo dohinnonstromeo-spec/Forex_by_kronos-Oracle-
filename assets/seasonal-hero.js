@@ -29,23 +29,34 @@ function starPoints(n, R, r) {
 /* ---------- Thèmes de fêtes ---------- */
 var THEMES = {
   noel: { label: "Noël", art: "tree", snow: true, bg1: "#04120b", bg2: "#0a2418", glow: "47,191,113", accent: "#f6c76a", accent2: "#f4a24a", up: ["#1faa6a", "#2fd18a", "#7af0b8", "#178a54"], bokeh: ["229,83,91", "47,191,113", "246,199,106"] },
-  "nouvel-an": { label: "Nouvel An", art: "wave", snow: false, bg1: "#060812", bg2: "#101530", glow: "232,195,90", accent: "#f1d58a", accent2: "#8fb7ff", up: ["#e8c35a", "#f6e3a6", "#c9a23c"], bokeh: ["232,195,90", "143,183,255", "255,255,255"] },
-  "saint-valentin": { label: "Saint-Valentin", art: "wave", snow: false, bg1: "#14060b", bg2: "#2a0c18", glow: "236,90,130", accent: "#ffb3c7", accent2: "#ffd7e2", up: ["#ec5a82", "#ff8fb0", "#c93d66"], bokeh: ["236,90,130", "255,179,199", "255,255,255"] },
-  aid: { label: "Ramadan & Aïd", art: "wave", snow: false, bg1: "#06140f", bg2: "#0c2a22", glow: "63,209,132", accent: "#e8c35a", accent2: "#e8c35a", up: ["#2fbf91", "#6fe3b8", "#1c8f6c"], bokeh: ["232,195,90", "63,209,132", "255,255,255"] },
-  paques: { label: "Pâques", art: "wave", snow: false, bg1: "#0b1210", bg2: "#17261f", glow: "143,224,176", accent: "#ffd98a", accent2: "#b8a6ff", up: ["#8fe0b0", "#ffd98a", "#b8a6ff"], bokeh: ["143,224,176", "255,217,138", "184,166,255"] },
+  "nouvel-an": { label: "Nouvel An", art: "fireworks", snow: false, bg1: "#060812", bg2: "#101530", glow: "232,195,90", accent: "#f1d58a", accent2: "#8fb7ff", up: ["#e8c35a", "#f6e3a6", "#c9a23c", "#8fb7ff"], bokeh: ["232,195,90", "143,183,255", "255,255,255"] },
+  "saint-valentin": { label: "Saint-Valentin", art: "heart", snow: false, bg1: "#14060b", bg2: "#2a0c18", glow: "236,90,130", accent: "#ffb3c7", accent2: "#ffd7e2", up: ["#ec5a82", "#ff8fb0", "#c93d66", "#ff6f9c"], bokeh: ["236,90,130", "255,179,199", "255,255,255"] },
+  aid: { label: "Ramadan & Aïd", art: "crescent", snow: false, bg1: "#06140f", bg2: "#0c2a22", glow: "63,209,132", accent: "#e8c35a", accent2: "#e8c35a", up: ["#2fbf91", "#6fe3b8", "#1c8f6c"], bokeh: ["232,195,90", "63,209,132", "255,255,255"] },
+  paques: { label: "Pâques", art: "egg", snow: false, bg1: "#0b1210", bg2: "#17261f", glow: "143,224,176", accent: "#ffd98a", accent2: "#b8a6ff", up: ["#8fe0b0", "#ffd98a", "#b8a6ff", "#ff9fb8"], bokeh: ["143,224,176", "255,217,138", "184,166,255"] },
   independance: { label: "Fête de l'indépendance", art: "wave", snow: false, bg1: "#07140c", bg2: "#13230f", glow: "242,194,48", accent: "#f2c230", accent2: "#e0453d", up: ["#1faa5a", "#f2c230", "#e0453d"], bokeh: ["31,170,90", "242,194,48", "224,69,61"] },
-  "black-friday": { label: "Black Friday", art: "wave", snow: false, bg1: "#050505", bg2: "#121212", glow: "255,225,77", accent: "#ffe14d", accent2: "#ff5f7e", up: ["#27e0a3", "#ffe14d", "#ff5f7e"], bokeh: ["255,225,77", "39,224,163", "255,95,126"] },
+  "black-friday": { label: "Black Friday", art: "percent", snow: false, bg1: "#050505", bg2: "#121212", glow: "255,225,77", accent: "#ffe14d", accent2: "#ff5f7e", up: ["#27e0a3", "#ffe14d", "#ff5f7e"], bokeh: ["255,225,77", "39,224,163", "255,95,126"] },
   perso: { label: "Personnalisé", art: "wave", snow: false, bg1: "#0a0907", bg2: "#181510", glow: "216,183,101", accent: "#d8b765", accent2: "#f1dc9f", up: ["#d8b765", "#f1dc9f", "#9c8545"], bokeh: ["216,183,101", "241,220,159", "255,255,255"] },
 };
 
-/* ---------- Illustration 1 : sapin de chandeliers ---------- */
-function artTree(th) {
-  var gid = "shg" + (++uid), cx = 180, topY = 64, baseY = 372, halfW = 128;
-  var svg = sv("svg", { viewBox: "0 0 360 400", "class": "sh-art", role: "img", "aria-label": "Un sapin formé de chandeliers de trading, surmonté d'une étoile dorée" });
+/* ---------- Étoile dorée rayonnante ---------- */
+function addStar(svg, th, cx, cy, k) {
+  var gid = "shg" + (++uid);
   svg.appendChild(sv("defs", {}, [sv("radialGradient", { id: gid }, [
     sv("stop", { offset: "0", "stop-color": "#fff6d6", "stop-opacity": ".95" }),
     sv("stop", { offset: ".35", "stop-color": th.accent, "stop-opacity": ".4" }),
     sv("stop", { offset: "1", "stop-color": th.accent, "stop-opacity": "0" })])]));
+  var s = sv("g", { transform: "translate(" + cx + " " + cy + ") scale(" + k + ")" });
+  s.appendChild(sv("circle", { r: 54, fill: "url(#" + gid + ")", "class": "tw" }));
+  s.appendChild(sv("path", { d: "M-58 0H58M0 -58V58", stroke: "#fff6d6", "stroke-width": 0.8, opacity: ".55" }));
+  s.appendChild(sv("polygon", { points: starPoints(4, 30, 4.5), fill: "#fff3c4", opacity: ".9" }));
+  s.appendChild(sv("polygon", { points: starPoints(8, 20, 6), fill: th.accent }));
+  svg.appendChild(s);
+}
+
+/* ---------- Motif 1 : sapin de chandeliers (Noël) ---------- */
+function artTree(th) {
+  var cx = 180, topY = 64, baseY = 372, halfW = 128;
+  var svg = sv("svg", { viewBox: "0 0 360 400", "class": "sh-art", role: "img", "aria-label": "Un sapin formé de chandeliers de trading, surmonté d'une étoile dorée" });
   svg.appendChild(sv("ellipse", { cx: cx, cy: baseY + 4, rx: 150, ry: 11, fill: "none", stroke: th.accent, "stroke-opacity": ".4" }));
   var g = sv("g", {}), step = window.innerWidth < 600 ? 8 : 6.4, cw = step < 7 ? 4 : 5;
   for (var x = cx - halfW; x <= cx + halfW; x += step) {
@@ -73,16 +84,81 @@ function artTree(th) {
       svg.appendChild(lamp);
     }
   });
-  var star = sv("g", { transform: "translate(" + cx + " " + topY + ")" });
-  star.appendChild(sv("circle", { r: 54, fill: "url(#" + gid + ")", "class": "tw" }));
-  star.appendChild(sv("path", { d: "M-58 0H58M0 -58V58", stroke: "#fff6d6", "stroke-width": 0.8, opacity: ".55" }));
-  star.appendChild(sv("polygon", { points: starPoints(4, 30, 4.5), fill: "#fff3c4", opacity: ".9" }));
-  star.appendChild(sv("polygon", { points: starPoints(8, 20, 6), fill: th.accent }));
-  svg.appendChild(star);
+  addStar(svg, th, cx, topY, 1);
   return svg;
 }
 
-/* ---------- Illustration 2 : chandeliers en tendance haussière ---------- */
+/* ---------- Motif 2 : forme remplie de chandeliers (cœur, croissant, œuf, %) ---------- */
+function artShape(th, label, mask, colorOf, deco) {
+  var svg = sv("svg", { viewBox: "0 0 360 400", "class": "sh-art", role: "img", "aria-label": label });
+  svg.appendChild(sv("circle", { cx: 180, cy: 200, r: 150, fill: "rgba(" + th.glow + ",.10)" }));
+  var g = sv("g", {}), step = window.innerWidth < 600 ? 8 : 6.4, cw = step < 7 ? 4 : 5;
+  for (var x = 46; x <= 314; x += step) {
+    for (var y = 56; y <= 346; y += 9 + rnd() * 4) {
+      var u = (x - 180) / 130, v = (y - 200) / 140;
+      if (!mask(u, v)) continue;
+      var bh = 5 + rnd() * 9, wick = 3 + rnd() * 4, roll = rnd();
+      var col = colorOf ? colorOf(u, v, roll) : (roll > 0.93 ? th.accent2 : th.up[Math.floor(rnd() * th.up.length)]);
+      var bx = x + (rnd() - 0.5) * 1.4;
+      g.appendChild(sv("line", { x1: bx + cw / 2, x2: bx + cw / 2, y1: y - wick, y2: y + bh + wick, stroke: col, "stroke-width": 1, opacity: ".8" }));
+      var r = sv("rect", { x: bx, y: y, width: cw, height: bh, rx: 0.8, fill: col, opacity: (0.6 + 0.4 * rnd()).toFixed(2) });
+      if (roll > 0.94 || roll < 0.025) { r.setAttribute("class", "tw"); r.style.animationDelay = (rnd() * 3).toFixed(2) + "s"; }
+      g.appendChild(r);
+    }
+  }
+  svg.appendChild(g);
+  if (deco) deco(svg, th);
+  return svg;
+}
+function artHeart(th) {
+  return artShape(th, "Un cœur formé de chandeliers de trading", function (u, v) {
+    var x = u * 1.25, y = -v * 1.25 + 0.15, a = x * x + y * y - 1;
+    return a * a * a - x * x * y * y * y <= 0;
+  });
+}
+function artCrescent(th) {
+  return artShape(th, "Un croissant de lune formé de chandeliers, avec une étoile dorée", function (u, v) {
+    return u * u + v * v <= 0.85 && (u - 0.42) * (u - 0.42) + (v + 0.12) * (v + 0.12) > 0.61;
+  }, null, function (svg, t) { addStar(svg, t, 268, 150, 0.6); });
+}
+function artEgg(th) {
+  return artShape(th, "Un œuf de Pâques rayé formé de chandeliers", function (u, v) {
+    var w = Math.sqrt(Math.max(0, 1 - v * v)) * (0.78 + 0.12 * v);
+    return v > -1 && v < 1 && Math.abs(u) <= w;
+  }, function (u, v, roll) { return th.up[Math.floor((v + 1) * 2.5) % th.up.length]; });
+}
+function artPercent(th) {
+  return artShape(th, "Un grand signe pourcentage formé de chandeliers", function (u, v) {
+    var c1 = (u + 0.45) * (u + 0.45) + (v + 0.45) * (v + 0.45) <= 0.075;
+    var c2 = (u - 0.45) * (u - 0.45) + (v - 0.45) * (v - 0.45) <= 0.075;
+    var slash = Math.abs(u + v) < 0.17 && Math.abs(u) < 0.78;
+    return c1 || c2 || slash;
+  });
+}
+
+/* ---------- Motif 3 : feux d'artifice de chandeliers (Nouvel An) ---------- */
+function artFireworks(th) {
+  var svg = sv("svg", { viewBox: "0 0 360 400", "class": "sh-art", role: "img", "aria-label": "Des feux d'artifice formés de chandeliers de trading" });
+  [[110, 150, 1], [255, 120, 0.85], [195, 262, 1.1]].forEach(function (b, bi) {
+    var rays = 16, off = rnd() * 0.4;
+    svg.appendChild(sv("circle", { cx: b[0], cy: b[1], r: 70 * b[2], fill: "rgba(" + th.glow + ",.08)" }));
+    for (var j = 0; j < rays; j++) {
+      var ang = off + j * Math.PI * 2 / rays, col = th.up[(j + bi) % th.up.length];
+      for (var k = 1; k <= 5; k++) {
+        var d = (12 + k * 11) * b[2], x = b[0] + Math.cos(ang) * d, y = b[1] + Math.sin(ang) * d;
+        var bh = (9 - k) * 1.1 * b[2] + 2;
+        svg.appendChild(sv("line", { x1: x + 2, x2: x + 2, y1: y - bh * 0.8, y2: y + bh * 1.8, stroke: col, "stroke-width": 1, opacity: (0.85 - k * 0.12).toFixed(2) }));
+        var r = sv("rect", { x: x, y: y, width: 4, height: bh, rx: 0.8, fill: j % 5 === 0 ? th.accent2 : col, opacity: (0.95 - k * 0.14).toFixed(2) });
+        if ((j + k) % 6 === 0) { r.setAttribute("class", "tw"); r.style.animationDelay = (rnd() * 3).toFixed(2) + "s"; }
+        svg.appendChild(r);
+      }
+    }
+    svg.appendChild(sv("circle", { cx: b[0], cy: b[1], r: 4, fill: th.accent, opacity: ".9", "class": "tw" }));
+  });
+  return svg;
+}
+
+/* ---------- Motif 4 : chandeliers en tendance haussière ---------- */
 function artWave(th) {
   var svg = sv("svg", { viewBox: "0 0 360 400", "class": "sh-art", role: "img", "aria-label": "Des chandeliers de trading en tendance haussière" });
   var n = window.innerWidth < 600 ? 28 : 42, w = 330 / n, price = 330, pts = [];
@@ -103,6 +179,8 @@ function artWave(th) {
   svg.appendChild(sv("polyline", { points: pts.join(" "), fill: "none", stroke: th.accent, "stroke-width": 1.6, "stroke-linejoin": "round" }));
   return svg;
 }
+
+var ARTS = { tree: artTree, heart: artHeart, crescent: artCrescent, egg: artEgg, percent: artPercent, fireworks: artFireworks, wave: artWave };
 
 /* ---------- Guirlande lumineuse du haut ---------- */
 function lightString(th) {
@@ -167,17 +245,12 @@ function fx(canvas, th) {
 var PRODUCTS = [
   { id: "premium_monthly", title: "Abonnement Oracle Premium", text: "Analyses, signaux et tableau de bord complets sur votre espace membre.", href: "/#pricing", cta: "Voir l'abonnement" },
   { id: "smc_license", title: "Licence Advanced SMC Suite", text: "L'indicateur MetaTrader 5, acheté à part : compatible avec l'abonnement.", href: "/indicateur-smc.html#licence", cta: "Voir la licence" },
-  // Carte du pack : visible seulement si le produit existe et est en vente dans le catalogue admin.
-  { id: "pack_noel", title: "Pack Noël : Premium + SMC", text: "L'abonnement Premium et la licence Advanced SMC Suite réunis.", href: "/indicateur-smc.html#pack", cta: "Profiter du pack", optional: true },
 ];
 function money(a, c) { try { return new Intl.NumberFormat("fr-FR", { style: "currency", currency: c, maximumFractionDigits: 0 }).format(a); } catch (e) { return a + " " + c; } }
 function cardsBlock(prices) {
   return el("div", { "class": "sh-cards" }, PRODUCTS.map(function (p) {
     var price = el("span", { "class": "sh-price" }); prices[p.id] = price;
-    var attrs = { "class": "sh-card" }; if (p.optional) attrs.hidden = "";
-    var card = el("article", attrs, [el("h3", { text: p.title }), el("p", { text: p.text }), price, el("a", { "class": "sh-cta sm", href: p.href, text: p.cta })]);
-    price.card = card;
-    return card;
+    return el("article", { "class": "sh-card" }, [el("h3", { text: p.title }), el("p", { text: p.text }), price, el("a", { "class": "sh-cta sm", href: p.href, text: p.cta })]);
   }));
 }
 function loadPrices(prices) {
@@ -187,13 +260,9 @@ function loadPrices(prices) {
       var t = prices[p.id];
       if (!t || !(p.amount > 0)) return;
       var now = p.discountedAmount > 0 && p.discountedAmount < p.amount ? p.discountedAmount : p.amount;
-      var was = p.compareAt > now ? p.compareAt : (now !== p.amount ? p.amount : 0);
-      if (t.card) t.card.hidden = false;
       t.textContent = "";
-      if (was) t.appendChild(el("s", { text: money(was, p.currency) }));
+      if (now !== p.amount) t.appendChild(el("s", { text: money(p.amount, p.currency) }));
       t.appendChild(document.createTextNode(money(now, p.currency)));
-      var pct = was ? Math.round((1 - now / was) * 100) : 0;
-      if (pct >= 1) t.appendChild(el("em", { "class": "sh-off", text: "-" + pct + " %" }));
     });
   }).catch(function () {});
 }
@@ -219,7 +288,7 @@ function render(host, c, opts) {
     el("small", { "class": "sh-date", text: "Jusqu'au " + ends.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" }) + " à " + ends.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) }),
     el("a", { "class": "sh-cta", href: safeHref(c.ctaHref), text: (c.ctaLabel || "Voir les offres") + " →" }),
   ]);
-  var art = th.art === "tree" ? artTree(th) : artWave(th);
+  var art = (ARTS[th.art] || artWave)(th);
   host.appendChild(canvas); host.appendChild(lightString(th));
   host.appendChild(el("div", { "class": "sh-inner" }, [copy, el("div", { "class": "sh-artwrap" }, [art])]));
   if (c.showCards !== false) { var prices = {}; host.appendChild(cardsBlock(prices)); loadPrices(prices); }
