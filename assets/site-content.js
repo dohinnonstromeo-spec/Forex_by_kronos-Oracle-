@@ -16,6 +16,14 @@
             el.setAttribute("content", value);
           } else if (el.tagName === "TITLE") {
             el.textContent = value;
+          } else if (el.hasAttribute("data-cms-href")) {
+            const email = String(value || "").trim();
+            if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+              el.setAttribute("href", `mailto:${email}`);
+              el.hidden = false;
+            } else {
+              el.hidden = true;
+            }
           } else if (el.hasAttribute("data-cms-html")) {
             el.innerHTML = value;
           } else {

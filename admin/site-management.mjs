@@ -9,6 +9,8 @@ export const SITE_MANAGEMENT_SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS site_image_choices (key text PRIMARY KEY, media_id text, updated_at text NOT NULL, updated_by text)`,
   `CREATE TABLE IF NOT EXISTS site_themes (id text PRIMARY KEY, name text NOT NULL, vars text NOT NULL, builtin integer NOT NULL DEFAULT 0, active integer NOT NULL DEFAULT 0, created_at text NOT NULL, updated_at text NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS idx_site_themes_active ON site_themes(active)`,
+  `CREATE TABLE IF NOT EXISTS testimonials (id text PRIMARY KEY, name text NOT NULL, detail text NOT NULL DEFAULT '', text text NOT NULL, consent integer NOT NULL DEFAULT 0, published integer NOT NULL DEFAULT 0, created_at text NOT NULL, updated_at text NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS idx_testimonials_public ON testimonials(published, consent, created_at)`,
 ];
 
 export const SITE_IMAGE_SLOTS = Object.freeze([
@@ -157,6 +159,52 @@ export function createSiteManagementRoutes(deps) {
   async function handleAdmin(req, res, method, path) {
     const admin = await deps.requireAdmin(req);
     if (!admin.ok) return sendJson(res, admin.status || 401, admin);
+    if (path === "/api/admin/v2/testimonials" && method === "GET") {
+      const rows = await sqlAll("SELECT id,name,detail,text,consent,published,created_at AS createdAt,updated_at AS updatedAt FROM testimonials ORDER BY created_at DESC,id");
+      return sendJson(res, 200, { ok: true, testimonials: rows.map((row) => ({ ...row, consent: bool(row.consent), published: bool(row.published) })) });
+    }
+    if (path === "/api/admin/v2/testimonials/save" && method === "POST") {
+      const body = await deps.readBody(req);
+      const supplied = body?.id !== undefined && body.id !== null && body.id !== "";
+      if (supplied && (typeof body.id !== "string" || !/^testi_[a-f0-9]{16}$/.test(body.id))) return sendJson(res, 400, { ok: false, error: "invalid_testimonial_id" });
+      const name = typeof body?.name === "string" ? body.name.trim() : "";
+      const detail = typeof body?.detail === "string" ? body.detail.trim() : "";
+      const text = typeof body?.text === "string" ? body.text.trim() : "";
+      if (!name || name.length > 80 || /[<>]/.test(name) || detail.length > 120 || /[<>]/.test(detail) || !text || text.length > 300 || typeof body?.consent !== "boolean" || typeof body?.published !== "boolean") {
+        return sendJson(res, 400, { ok: false, error: "invalid_testimonial" });
+      }
+      if (body.published && !body.consent) return sendJson(res, 400, { ok: false, error: "consent_required" });
+      const testimonialId = supplied ? body.id : id("testi");
+      const before = supplied ? await sqlGet("SELECT id,name,detail,text,consent,published FROM testimonials WHERE id=?", [testimonialId]) : null;
+      if (supplied && !before) return sendJson(res, 404, { ok: false, error: "testimonial_not_found" });
+      const stamp = nowIso();
+      await sqlRun(`INSERT INTO testimonials (id,name,detail,text,consent,published,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET name=excluded.name,detail=excluded.detail,text=excluded.text,consent=excluded.consent,published=excluded.published,updated_at=excluded.updated_at`,
+      [testimonialId, name, detail, text, body.consent ? 1 : 0, body.published ? 1 : 0, before?.created_at || stamp, stamp]);
+      const saved = await sqlGet("SELECT id,name,detail,text,consent,published,created_at AS createdAt,updated_at AS updatedAt FROM testimonials WHERE id=?", [testimonialId]);
+      await audit(req, admin, supplied ? "testimonial_updated" : "testimonial_created", testimonialId, before, { ...saved, consent: bool(saved.consent), published: bool(saved.published) });
+      return sendJson(res, 200, { ok: true, testimonial: { ...saved, consent: bool(saved.consent), published: bool(saved.published) } });
+    }
+    if (path === "/api/admin/v2/testimonials/publish" && method === "POST") {
+      const body = await deps.readBody(req);
+      if (typeof body?.id !== "string" || !/^testi_[a-f0-9]{16}$/.test(body.id) || typeof body?.published !== "boolean") return sendJson(res, 400, { ok: false, error: "invalid_testimonial_publication" });
+      const before = await sqlGet("SELECT id,name,detail,text,consent,published FROM testimonials WHERE id=?", [body.id]);
+      if (!before) return sendJson(res, 404, { ok: false, error: "testimonial_not_found" });
+      if (body.published && !bool(before.consent)) return sendJson(res, 400, { ok: false, error: "consent_required" });
+      await sqlRun("UPDATE testimonials SET published=?,updated_at=? WHERE id=?", [body.published ? 1 : 0, nowIso(), body.id]);
+      const after = { ...before, published: body.published ? 1 : 0 };
+      await audit(req, admin, body.published ? "testimonial_published" : "testimonial_unpublished", body.id, before, after);
+      return sendJson(res, 200, { ok: true, published: body.published });
+    }
+    if (path === "/api/admin/v2/testimonials/delete" && method === "POST") {
+      const body = await deps.readBody(req);
+      if (typeof body?.id !== "string" || !/^testi_[a-f0-9]{16}$/.test(body.id)) return sendJson(res, 400, { ok: false, error: "invalid_testimonial_id" });
+      const before = await sqlGet("SELECT id,name,detail,text,consent,published FROM testimonials WHERE id=?", [body.id]);
+      if (!before) return sendJson(res, 404, { ok: false, error: "testimonial_not_found" });
+      await sqlRun("DELETE FROM testimonials WHERE id=?", [body.id]);
+      await audit(req, admin, "testimonial_deleted", body.id, before, null);
+      return sendJson(res, 200, { ok: true });
+    }
     if (path === "/api/admin/v2/media" && method === "GET") {
       const assets = await sqlAll("SELECT id,filename,mime,size,width,height,alt,created_at AS createdAt FROM media_assets ORDER BY created_at DESC");
       const choices = await sqlAll("SELECT key,media_id FROM site_image_choices");
@@ -293,6 +341,14 @@ export function createSiteManagementRoutes(deps) {
 
   async function handle(req, res, url) {
     const path = url.pathname;
+    if (path === "/api/testimonials") {
+      if (req.method !== "GET") return sendJson(res, 405, { ok: false, error: "method_not_allowed" }), true;
+      await deps.ensureTables();
+      const rows = await sqlAll("SELECT name,detail,text FROM testimonials WHERE published=1 AND consent=1 ORDER BY created_at DESC,id LIMIT 6");
+      res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=60");
+      sendJson(res, 200, { testimonials: rows.map(({ name, detail, text }) => ({ name, detail, text })) });
+      return true;
+    }
     if (path === "/api/site-images" && req.method === "GET") { await deps.ensureTables(); await publicImages(res); return true; }
     if (path === "/theme.css" && req.method === "GET") { await deps.ensureTables(); await themeCss(res, req); return true; }
     if (path.startsWith("/media/")) {
@@ -301,7 +357,7 @@ export function createSiteManagementRoutes(deps) {
       if (req.method === "HEAD") { const row = await sqlGet("SELECT mime,size FROM media_assets WHERE id=?", [assetId]); if (!row) return sendJson(res, 404, { ok: false, error: "not_found" }), true; res.setHeader("Content-Type", row.mime); res.setHeader("Content-Length", Number(row.size)); res.setHeader("Cache-Control", "public, max-age=31536000, immutable"); res.writeHead(200); res.end(); return true; }
       await publicMedia(res, assetId, req); return true;
     }
-    if (path === "/api/admin/v2/media" || path.startsWith("/api/admin/v2/media/") || path === "/api/admin/v2/themes" || path.startsWith("/api/admin/v2/themes/")) {
+    if (path === "/api/admin/v2/testimonials" || path.startsWith("/api/admin/v2/testimonials/") || path === "/api/admin/v2/media" || path.startsWith("/api/admin/v2/media/") || path === "/api/admin/v2/themes" || path.startsWith("/api/admin/v2/themes/")) {
       await deps.ensureTables();
       await handleAdmin(req, res, req.method, path); return true;
     }

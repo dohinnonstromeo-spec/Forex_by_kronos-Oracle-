@@ -3,10 +3,17 @@
   // Load the stored performance snapshot once per page visit; do not poll the API.
   async function refreshHomeMetrics() {
     try {
-      const response = await fetch("/api/performance", { signal: AbortSignal.timeout(3500) });
+      const response = await fetch("/api/performance?audience=homepage", { signal: AbortSignal.timeout(3500) });
       if (!response.ok) throw new Error(`http_${response.status}`);
       const data = await response.json();
-      const publishablePrecision = data.precisionAudited && Number(data.precision) >= 55;
+      if (data.publicStatsPublished !== true) {
+        const publicPanel = document.querySelector("[data-proof-live]");
+        const waitingPanel = document.querySelector("[data-proof-wait]");
+        if (publicPanel) publicPanel.hidden = true;
+        if (waitingPanel) waitingPanel.hidden = false;
+        return;
+      }
+      const publishablePrecision = data.publicStatsPublished === true && Number.isFinite(Number(data.precision));
       setMetric("precision", publishablePrecision ? data.precisionLabel : "En audit");
       setMetric("signals", String(data.activeSignals || data.totalAnalyses || 0));
       setMetric("members", data.membersLabel || "0");
@@ -37,6 +44,8 @@
   }
 
   function showPanelError() {
+    // The homepage keeps its audit state when this public endpoint is unavailable.
+    if (document.querySelector("[data-proof-live]")) return;
     const panel = document.querySelector(".home-performance-panel");
     if (!panel) return;
     const message = `<div class="rounded border border-border bg-background/40 px-3 py-2 text-muted-foreground">Performance indisponible pour l'instant — nouvelle tentative dans quelques minutes.</div>`;

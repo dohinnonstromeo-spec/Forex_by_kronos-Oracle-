@@ -578,6 +578,15 @@ test("public health and config expose safe shapes only", async () => {
   assert.equal(healthData.database, undefined);
   assert.equal(healthData.cache, undefined);
   assert.equal(healthData.learning, undefined);
+  const performance = await fetch(`${BASE}/api/performance`);
+  const performanceData = await performance.json();
+  assert.equal(performance.status, 200);
+  assert.equal(typeof performanceData.publicStatsPublished, "boolean");
+  if (!performanceData.publicStatsPublished) {
+    assert.equal(performanceData.precision, undefined);
+    assert.equal(performanceData.closedAnalyses, undefined);
+    assert.equal(performanceData.equityCurve, undefined);
+  }
   const config = await fetch(`${BASE}/api/config`);
   const configData = await config.json();
   assert.equal(config.status, 200);

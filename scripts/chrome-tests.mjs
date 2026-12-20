@@ -171,14 +171,34 @@ test("accueil : feuille de style et script propres à l'accueil, illustration SM
   const html = await readFile(new URL("index.html", root), "utf8");
   assert.match(html, /\/assets\/viceinte-home\.css/);
   assert.match(html, /\/assets\/viceinte-home\.js/);
+  assert.match(html, /\/assets\/home-pro\.css/);
+  assert.match(html, /\/assets\/home-pro\.js/);
   assert.match(html, /data-vx-chart/);
   assert.match(html, /id="fonctions"/);
-  assert.match(html, /href="#fonctions"/);
+  assert.match(html, /href="#pricing"/);
   assert.match(html, /id="graphique"/);
-  // Les repères utilisés par les scripts existants doivent rester en place.
-  for (const hook of ["data-home-metric=\"precision\"", "data-market-row=\"EUR/USD\"", "data-home-sparks", "data-home-news", "home-performance-panel", "id=\"signaux\"", "id=\"pricing\""]) {
+  // Les métriques de l'ancien hero disparaissent; les scripts existants doivent gérer leur absence.
+  assert.doesNotMatch(html, /data-home-metric=/);
+  for (const hook of ["data-vx-chart", "data-home-sparks", "data-home-news", "home-performance-panel", "id=\"signaux\"", "id=\"pricing\"", "data-sticky-cta", "data-testimonials", "data-contact-email"]) {
     assert.ok(html.includes(hook), `repère manquant dans l'accueil : ${hook}`);
   }
+  const order = ["id=\"methode\"", "hp-honest", "id=\"fonctions\"", "id=\"pricing\"", "id=\"graphique\"", "home-pulse", "id=\"news\"", "id=\"signaux\"", "id=\"intelligence\"", "data-testimonials", "id=\"faq\"", "data-contact", "data-sticky-cta"];
+  const offsets = order.map((needle) => html.indexOf(needle));
+  assert.ok(offsets.every((offset, index) => offset >= 0 && (index === 0 || offset > offsets[index - 1])), "ordre de la page d'accueil incorrect");
+  const server = await read("server.mjs");
+  const registryStart = server.indexOf("const SITE_CONTENT_REGISTRY = [");
+  const registryEnd = server.indexOf("\n];", registryStart);
+  const registry = server.slice(registryStart, registryEnd);
+  for (const match of html.matchAll(/data-cms=\"([^\"]+)\"/g)) assert.ok(registry.includes(`key: \"${match[1]}\"`), `clé CMS absente du registre : ${match[1]}`);
+  assert.match(html, /data-cms="pricing\.premium\.price"/);
+  assert.match(html, /data-cms="contact\.email" data-cms-href hidden/);
+  const performance = await read("assets/home-performance.js");
+  assert.match(performance, /document\.querySelector\(.*data-home-metric/);
+  assert.match(performance, /audience=homepage/);
+  const homePro = await read("assets/home-pro.js");
+  assert.match(homePro, /textContent/);
+  assert.doesNotMatch(homePro, /innerHTML/);
+  assert.match(homePro, /\/api\/testimonials/);
 });
 
 test("paiement iKeePay inline : iframe restreinte, messages d'origine vérifiée et page de suivi présente", async () => {

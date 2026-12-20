@@ -20,6 +20,7 @@ import { createPaymentRoutes, PAYMENT_SCHEMA_STATEMENTS, resolveProducts } from 
 import { createAdminSecurity } from "./admin/security.mjs";
 import { consumeRobotAdminAttempt, publicLastBrokerError, robotOpeningBlockReason } from "./admin/robot-safety.mjs";
 import { adminPermissionForPath } from "./admin/permissions.mjs";
+import { homepagePerformancePayload, publicStatsMinimum } from "./public-performance.mjs";
 import { hashPassword as hashPasswordCurrent, verifyPassword as verifyPasswordCurrent, passwordNeedsRehash } from "./admin/passwords.mjs";
 import { ensureAuditTable, listAdminAudit as readAdminAudit, logAdminAction as writeAdminAudit } from "./admin-audit.mjs";
 import { createSiteManagementRoutes, SITE_MANAGEMENT_SCHEMA_STATEMENTS } from "./admin/site-management.mjs";
@@ -888,6 +889,61 @@ const SITE_CONTENT_REGISTRY = [
   { key: "home.hero.title", page: "index.html", label: "Titre principal de l'accueil", richText: true },
   { key: "home.hero.subtitle", page: "index.html", label: "Sous-titre de l'accueil", richText: false },
   { key: "home.hero.cta_discover", page: "index.html", label: "Bouton \"DÉCOUVRIR\"", richText: false },
+  { key: "home.hero.cta_offers", page: "index.html", label: "Bouton \"Voir les offres\"", richText: false },
+  { key: "home.trust.1", page: "index.html", label: "Engagement accueil : essai gratuit", richText: false },
+  { key: "home.trust.2", page: "index.html", label: "Engagement accueil : validation des ordres", richText: false },
+  { key: "home.trust.3", page: "index.html", label: "Engagement accueil : contrôle du prix", richText: false },
+  { key: "home.trust.4", page: "index.html", label: "Engagement accueil : paiement Mobile Money", richText: false },
+  { key: "home.how.kicker", page: "index.html", label: "Méthode : sur-titre", richText: false },
+  { key: "home.how.title", page: "index.html", label: "Méthode : titre", richText: false },
+  { key: "home.how.s1.title", page: "index.html", label: "Méthode : étape 1, titre", richText: false },
+  { key: "home.how.s1.text", page: "index.html", label: "Méthode : étape 1, texte", richText: false },
+  { key: "home.how.s2.title", page: "index.html", label: "Méthode : étape 2, titre", richText: false },
+  { key: "home.how.s2.text", page: "index.html", label: "Méthode : étape 2, texte", richText: false },
+  { key: "home.how.s3.title", page: "index.html", label: "Méthode : étape 3, titre", richText: false },
+  { key: "home.how.s3.text", page: "index.html", label: "Méthode : étape 3, texte", richText: false },
+  { key: "home.how.note", page: "index.html", label: "Méthode : note pédagogique", richText: false },
+  { key: "home.honest.kicker", page: "index.html", label: "Bloc transparence : sur-titre", richText: false },
+  { key: "home.honest.title", page: "index.html", label: "Bloc transparence : titre", richText: false },
+  { key: "home.honest.text", page: "index.html", label: "Bloc transparence : texte", richText: false },
+  { key: "home.intel.title", page: "index.html", label: "Intelligence : titre", richText: false },
+  { key: "home.intel.text", page: "index.html", label: "Intelligence : texte", richText: false },
+  { key: "home.intel.c1.title", page: "index.html", label: "Intelligence : lecture du graphique, titre", richText: false },
+  { key: "home.intel.c1.text", page: "index.html", label: "Intelligence : lecture du graphique, texte", richText: false },
+  { key: "home.intel.c2.title", page: "index.html", label: "Intelligence : prix en direct, titre", richText: false },
+  { key: "home.intel.c2.text", page: "index.html", label: "Intelligence : prix en direct, texte", richText: false },
+  { key: "home.intel.c3.title", page: "index.html", label: "Intelligence : vérification du plan, titre", richText: false },
+  { key: "home.intel.c3.text", page: "index.html", label: "Intelligence : vérification du plan, texte", richText: false },
+  { key: "home.proof.method.title", page: "index.html", label: "Transparence : méthode de mesure", richText: false },
+  { key: "home.proof.m1", page: "index.html", label: "Transparence : niveaux d'origine", richText: false },
+  { key: "home.proof.m2", page: "index.html", label: "Transparence : gains et pertes", richText: false },
+  { key: "home.proof.m3", page: "index.html", label: "Transparence : taille de l'échantillon", richText: false },
+  { key: "home.proof.wait.title", page: "index.html", label: "Transparence : état avant échantillon suffisant", richText: false },
+  { key: "home.proof.wait.text", page: "index.html", label: "Transparence : explication avant publication", richText: false },
+  { key: "home.proof.wait.cta", page: "index.html", label: "Transparence : appel à l'essai gratuit", richText: false },
+  { key: "home.testi.kicker", page: "index.html", label: "Avis : sur-titre", richText: false },
+  { key: "home.testi.title", page: "index.html", label: "Avis : titre", richText: false },
+  { key: "home.contact.kicker", page: "index.html", label: "Contact : sur-titre", richText: false },
+  { key: "home.contact.title", page: "index.html", label: "Contact : titre", richText: false },
+  { key: "home.contact.text", page: "index.html", label: "Contact : texte", richText: false },
+  { key: "pricing.kicker", page: "index.html", label: "Offres : sur-titre", richText: false },
+  { key: "pricing.title", page: "index.html", label: "Offres : titre", richText: false },
+  { key: "pricing.free.name", page: "index.html", label: "Offre gratuite : nom", richText: false },
+  { key: "pricing.free.price", page: "index.html", label: "Offre gratuite : prix", richText: true },
+  { key: "pricing.free.cta", page: "index.html", label: "Offre gratuite : bouton", richText: false },
+  { key: "pricing.premium.ribbon", page: "index.html", label: "Offre Premium : ruban", richText: false },
+  { key: "pricing.premium.note", page: "index.html", label: "Offre Premium : durée et renouvellement", richText: false },
+  { key: "pricing.smc.badge", page: "index.html", label: "Indicateur SMC : badge produit séparé", richText: false },
+  { key: "pricing.smc.name", page: "index.html", label: "Indicateur SMC : nom", richText: false },
+  { key: "pricing.smc.price", page: "index.html", label: "Indicateur SMC : prix", richText: true },
+  { key: "pricing.smc.term", page: "index.html", label: "Indicateur SMC : portée de la licence", richText: false },
+  { key: "pricing.smc.cta", page: "index.html", label: "Indicateur SMC : bouton", richText: false },
+  { key: "pricing.smc.note", page: "index.html", label: "Indicateur SMC : note", richText: false },
+  { key: "pricing.assurance", page: "index.html", label: "Offres : note de paiement et de risque", richText: false },
+  { key: "contact.whatsapp", page: "toutes les pages", label: "Contact : numéro WhatsApp", richText: false },
+  { key: "contact.email", page: "toutes les pages", label: "Contact : email public", richText: false },
+  { key: "contact.name", page: "toutes les pages", label: "Contact : nom affiché", richText: false },
+  { key: "contact.role", page: "toutes les pages", label: "Contact : rôle affiché", richText: false },
   { key: "home.hero.metric_precision_label", page: "index.html", label: "Légende métrique \"Précision Viceinté\"", richText: false },
   { key: "home.hero.metric_signals_label", page: "index.html", label: "Légende métrique \"Signaux suivis\"", richText: false },
   { key: "home.hero.metric_members_label", page: "index.html", label: "Légende métrique \"Comptes membres\"", richText: false },
@@ -3904,8 +3960,14 @@ async function handleApi(req, res, url) {
   }
 
   if (url.pathname === "/api/performance") {
+    // Anonymous callers never receive public performance figures before the
+    // minimum sample. Authenticated dashboards retain the complete private view.
+    const homepageAudience = url.searchParams.get("audience") === "homepage" || !(await currentSession(req));
     if (memoryCache.performance.value && Date.now() < memoryCache.performance.expiresAt) {
-      sendJson(res, 200, { ...memoryCache.performance.value, cached: true });
+      const value = homepageAudience
+        ? homepagePerformancePayload(memoryCache.performance.value, publicStatsMinimum(env.PUBLIC_STATS_MIN_SAMPLE))
+        : { ...memoryCache.performance.value, cached: true };
+      sendJson(res, 200, value);
       return;
     }
     // The homepage panel is descriptive, so read stored outcomes without
@@ -3913,7 +3975,9 @@ async function handleApi(req, res, url) {
     const learning = await loadLearningLog();
     const payload = await performancePayload(learning);
     memoryCache.performance = { value: payload, expiresAt: Date.now() + 5 * 60 * 1000 };
-    sendJson(res, 200, payload);
+    sendJson(res, 200, homepageAudience
+      ? homepagePerformancePayload(payload, publicStatsMinimum(env.PUBLIC_STATS_MIN_SAMPLE))
+      : payload);
     return;
   }
 

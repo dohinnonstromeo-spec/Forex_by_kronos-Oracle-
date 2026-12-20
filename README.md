@@ -126,6 +126,16 @@ node scripts/restore.mjs --file backups/backup-2026-08-06T12-00-00-000Z.json --c
 
 Le bandeau saisonnier public est chargé uniquement sur l'accueil et la page de licence SMC depuis `assets/seasonal-hero.css` et `assets/seasonal-hero.js`. Il consomme `GET /api/campaigns/active` (réponse publique limitée à la campagne en cours, cache 60 secondes) et le catalogue `GET /api/catalog`. Une remise affichée dans le catalogue n'est renvoyée que si sa promotion automatique active est liée à la campagne active et sera appliquée au checkout. La table `campaigns` est créée par la migration de schéma des paiements; son interface de gestion est dans le module Campagnes du Command Center.
 
+## Accueil professionnel
+
+L'accueil utilise `assets/home-pro.css` et `assets/home-pro.js` (JavaScript externe compatible avec la CSP). `docs/HOME_PRO.html` conserve les blocs source fournis pour la méthode, les offres, la transparence, les avis, le contact et le bouton mobile. Le prix SMC affiché sur l'accueil est lu depuis le catalogue de paiement, comme le montant réellement facturé.
+
+Les textes marqués `data-cms` sont déclarés dans `SITE_CONTENT_REGISTRY` et modifiables dans Contenu du site. `contact.whatsapp`, `contact.email`, `contact.name` et `contact.role` sont vides par défaut. Le pied de page masque le lien email tant qu'une adresse valide n'a pas été saisie.
+
+Les avis sont stockés dans `testimonials`. La route publique `GET /api/testimonials` ne renvoie que `name`, `detail` et `text` pour les avis à la fois consentis et publiés; elle est mise en cache 60 secondes. La gestion admin protégée par la permission `contenu` utilise `GET /api/admin/v2/testimonials`, `POST /api/admin/v2/testimonials/save`, `POST /api/admin/v2/testimonials/publish` et `POST /api/admin/v2/testimonials/delete`. Publier un avis sans consentement est refusé et chaque mutation est auditée.
+
+Les statistiques de réussite de l'accueil sont accessibles via `/api/performance?audience=homepage` uniquement à partir de 30 signaux clôturés par défaut. `PUBLIC_STATS_MIN_SAMPLE` permet de régler ce seuil entre 1 et 10 000. En dessous, la réponse ne contient ni taux, ni nombre de signaux, ni courbe; le bloc « Résultats en cours d'audit » reste affiché. Le tableau de bord authentifié continue d'utiliser `/api/performance` et conserve ses données complètes.
+
 ## Command Center (administration)
 
 La console admin est disponible sur `/command-center/`. Elle rassemble les membres, la finance, les licences, le contenu, les thèmes, le robot, l'équipe et l'état des sauvegardes. La page exige une session administrateur et reste exclue de l'indexation.

@@ -9,6 +9,7 @@ import {
   SITE_MANAGEMENT_SCHEMA_STATEMENTS,
   validateThemeInput,
 } from "../admin/site-management.mjs";
+import { homepagePerformancePayload, publicStatsMinimum } from "../public-performance.mjs";
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/f4sAAAAASUVORK5CYII=", "base64");
 const VALID_VARS = { "--background": "#0b1020", "--card": "#121a30", "--foreground": "#eef1f8", "--muted-foreground": "#9aa5c0", "--primary": "#6c8cff", "--border": "#26304d", "--radius": 14, "--font-sans": "system" };
@@ -119,4 +120,56 @@ test("thèmes : schéma réel, contraste refusé, intégré immuable, activation
   assert.equal((await ctx.call("POST", "/api/admin/v2/themes/activate", { body: { id: "classic" } })).res.status, 200);
   assert.equal((await ctx.call("POST", "/api/admin/v2/themes/delete", { body: { id: themeId } })).res.status, 200);
   assert.ok(ctx.state.audit.some((args) => args[2] === "theme_activated"));
+});
+
+test("avis : API publique expose seulement les textes consentis et publiés, les routes admin sont protégées et auditées", async () => {
+  const ctx = setup();
+  const adminRoutes = [
+    ["GET", "/api/admin/v2/testimonials"],
+    ["POST", "/api/admin/v2/testimonials/save"],
+    ["POST", "/api/admin/v2/testimonials/publish"],
+    ["POST", "/api/admin/v2/testimonials/delete"],
+  ];
+  ctx.state.auth = "none";
+  for (const [method, path] of adminRoutes) assert.equal((await ctx.call(method, path)).res.status, 401, `${method} ${path}`);
+  ctx.state.auth = "forbidden";
+  for (const [method, path] of adminRoutes) assert.equal((await ctx.call(method, path)).res.status, 403, `${method} ${path}`);
+  ctx.state.auth = "ok";
+
+  const refused = await ctx.call("POST", "/api/admin/v2/testimonials/save", { body: { name: "A", detail: "", text: "Avis sans autorisation", consent: false, published: true } });
+  assert.equal(refused.res.status, 400);
+  assert.equal(refused.res.body.error, "consent_required");
+  const unpublishedNoConsent = await ctx.call("POST", "/api/admin/v2/testimonials/save", { body: { name: "Membre privé", detail: "", text: "Ne doit pas sortir", consent: false, published: false } });
+  assert.equal(unpublishedNoConsent.res.status, 200);
+  const unpublished = await ctx.call("POST", "/api/admin/v2/testimonials/save", { body: { name: "Membre A", detail: "Trader", text: "Avis publié après contrôle", consent: true, published: false } });
+  assert.equal(unpublished.res.status, 200);
+  const id = unpublished.res.body.testimonial.id;
+  assert.equal((await ctx.call("POST", "/api/admin/v2/testimonials/publish", { body: { id, published: true } })).res.status, 200);
+  const published = await ctx.call("POST", "/api/admin/v2/testimonials/save", { body: { name: "Membre B", detail: "Compte Premium", text: "Mon avis publié avec accord.", consent: true, published: true } });
+  assert.equal(published.res.status, 200);
+  const publicResponse = await ctx.call("GET", "/api/testimonials");
+  assert.equal(publicResponse.res.status, 200);
+  assert.match(publicResponse.res.headers["Cache-Control"], /max-age=60/);
+  assert.deepEqual(publicResponse.res.body.testimonials, [
+    { name: "Membre B", detail: "Compte Premium", text: "Mon avis publié avec accord." },
+    { name: "Membre A", detail: "Trader", text: "Avis publié après contrôle" },
+  ]);
+  for (const item of publicResponse.res.body.testimonials) assert.deepEqual(Object.keys(item).sort(), ["detail", "name", "text"]);
+  assert.equal((await ctx.call("GET", "/api/admin/v2/testimonials")).res.body.testimonials.length, 3);
+  assert.equal((await ctx.call("POST", "/api/admin/v2/testimonials/delete", { body: { id } })).res.status, 200);
+  assert.ok(ctx.state.audit.some((args) => args[2] === "testimonial_published"));
+  assert.ok(ctx.state.audit.some((args) => args[2] === "testimonial_deleted"));
+});
+
+test("statistiques d'accueil : aucune valeur publique avant le seuil configurable", () => {
+  const privatePayload = { precision: 72, precisionLabel: "72%", closedAnalyses: 29, totalAnalyses: 44, recent: [{ result: "win" }], membersLabel: "91" };
+  assert.equal(publicStatsMinimum(undefined), 30);
+  assert.equal(publicStatsMinimum("44"), 44);
+  assert.equal(publicStatsMinimum("0"), 30);
+  assert.deepEqual(homepagePerformancePayload(privatePayload, 30), { ok: true, publicStatsPublished: false, minimumSample: 30 });
+  const published = homepagePerformancePayload({ ...privatePayload, closedAnalyses: 30 }, 30);
+  assert.equal(published.publicStatsPublished, true);
+  assert.equal(published.closedAnalyses, 30);
+  assert.equal(published.membersLabel, undefined);
+  assert.deepEqual(published.recent, [{ result: "win" }]);
 });
