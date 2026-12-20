@@ -77,6 +77,7 @@ export const PAYMENT_SCHEMA_STATEMENTS = [
     id text PRIMARY KEY, label text NOT NULL, description text NOT NULL DEFAULT '',
     kind text NOT NULL, days integer NOT NULL DEFAULT 0, amount real NOT NULL,
     currency text NOT NULL, active integer NOT NULL DEFAULT 1, sort integer NOT NULL DEFAULT 0,
+    compare_at real,
     created_at text NOT NULL, updated_at text NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS promos (
@@ -167,11 +168,19 @@ function parseJsonArray(text) {
 
 function boolColumn(value) { return Boolean(Number(value)); }
 
+// Types de livraison. Le pack livre l'abonnement Premium ET la licence MT5.
+const PACK_KIND = "pack_premium_smc";
+const PREMIUM_KINDS = new Set(["premium_days", "premium", PACK_KIND]);
+const LICENCE_KINDS = new Set(["mt5_license", "smc_license", PACK_KIND]);
+// Page qui suit la commande : l'abonnement a sa page, la licence SMC et le pack ont la leur.
+function returnPageForKind(kind) { return LICENCE_KINDS.has(kind) ? "/indicateur-smc" : "/paiement"; }
+
 function catalogProduct(row) {
   return {
     id: row.id, label: row.label, description: row.description || "", kind: row.kind,
     days: Number(row.days) || 0, amount: Number(row.amount), currency: row.currency,
     active: boolColumn(row.active), sort: Number(row.sort) || 0,
+    compareAt: row.compare_at === null || row.compare_at === undefined || !(Number(row.compare_at) > 0) ? null : Number(row.compare_at),
   };
 }
 
@@ -411,19 +420,24 @@ export function createPaymentRoutes(deps) {
     const deliveryKind = meta.deliveryKind || product?.kind;
     const deliveryDays = Number(meta.deliveryDays ?? product?.days) || 0;
     try {
-      if (deliveryKind === "premium_days" || deliveryKind === "premium") {
-        if (deliveryDays < 1) throw new Error("invalid_premium_delivery_days");
-        await deps.activatePremium(order.user_id, deliveryDays, "payment");
-      } else if (deliveryKind === "mt5_license" || deliveryKind === "smc_license") {
-        const existing = await sqlGet("SELECT id FROM mt5_licenses WHERE order_id = ?", [order.id]);
-        if (!existing) {
-          const user = await sqlGet("SELECT name FROM users WHERE id = ?", [order.user_id]);
-          const stamp = nowIso();
-          await sqlRun(
-            `INSERT INTO mt5_licenses (id, order_id, user_id, customer_name, whatsapp, status, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)`,
-            [newId("lic"), order.id, order.user_id, user?.name || "Client", String(meta.whatsapp || ""), stamp, stamp],
-          );
+      if (PREMIUM_KINDS.has(deliveryKind) || LICENCE_KINDS.has(deliveryKind)) {
+        // Licence d'abord (idempotente), Premium en dernier : si une étape échoue et que la
+        // livraison est rejouée, le Premium n'est jamais accordé deux fois.
+        if (LICENCE_KINDS.has(deliveryKind)) {
+          const existing = await sqlGet("SELECT id FROM mt5_licenses WHERE order_id = ?", [order.id]);
+          if (!existing) {
+            const user = await sqlGet("SELECT name FROM users WHERE id = ?", [order.user_id]);
+            const stamp = nowIso();
+            await sqlRun(
+              `INSERT INTO mt5_licenses (id, order_id, user_id, customer_name, whatsapp, status, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)`,
+              [newId("lic"), order.id, order.user_id, user?.name || "Client", String(meta.whatsapp || ""), stamp, stamp],
+            );
+          }
+        }
+        if (PREMIUM_KINDS.has(deliveryKind)) {
+          if (deliveryDays < 1) throw new Error("invalid_premium_delivery_days");
+          await deps.activatePremium(order.user_id, deliveryDays, "payment");
         }
       } else if (deliveryKind === "manual") {
         const user = await sqlGet("SELECT email FROM users WHERE id = ?", [order.user_id]);
@@ -522,7 +536,7 @@ export function createPaymentRoutes(deps) {
       deliveryKind: product.kind,
       deliveryDays: product.days,
     };
-    if (product.kind === "mt5_license" || product.kind === "smc_license") {
+    if (LICENCE_KINDS.has(product.kind)) {
       const whatsapp = typeof body.whatsapp === "string" ? body.whatsapp.trim() : "";
       if (whatsapp) {
         if (!/^[+0-9 ()-]{8,25}$/.test(whatsapp)) {
@@ -552,7 +566,7 @@ export function createPaymentRoutes(deps) {
     const existing = pendingOrder && existingMeta.promoId === meta.promoId && existingMeta.promoCode === meta.promoCode
       && Math.abs(Number(pendingOrder.amount) - finalAmount) < 0.001 ? pendingOrder : null;
     if (existing && ["redirect", "inline"].includes(provider.mode) && existing.checkout_url) {
-      if (provider.mode === "inline") return sendJson(res, 200, { ok: true, mode: "inline", ref: existing.id, payment_url: existing.checkout_url, reused: true });
+      if (provider.mode === "inline") return sendJson(res, 200, { ok: true, mode: "inline", ref: existing.id, payment_url: existing.checkout_url, page: returnPageForKind(product.kind), reused: true });
       return sendJson(res, 200, { ok: true, orderId: existing.id, mode: "redirect", url: existing.checkout_url, reused: true });
     }
 
@@ -580,13 +594,13 @@ export function createPaymentRoutes(deps) {
         product,
         user: session.user,
         returnUrl: provider.mode === "inline"
-          ? `${origin}${product.kind === "smc_license" ? "/indicateur-smc" : "/paiement"}?ref=${encodeURIComponent(order.id)}`
-          : `${origin}${product.kind === "smc_license" ? "/indicateur-smc" : "/paiement"}?commande=${encodeURIComponent(order.id)}`,
+          ? `${origin}${returnPageForKind(product.kind)}?ref=${encodeURIComponent(order.id)}`
+          : `${origin}${returnPageForKind(product.kind)}?commande=${encodeURIComponent(order.id)}`,
         callbackUrl: `${origin}/api/payments/webhook`,
       });
       if (provider.mode === "inline") {
         await sqlRun("UPDATE payment_orders SET checkout_url = ?, updated_at = ? WHERE id = ?", [checkout.url, nowIso(), order.id]);
-        return sendJson(res, 200, { ok: true, mode: "inline", ref: order.id, payment_url: checkout.url });
+        return sendJson(res, 200, { ok: true, mode: "inline", ref: order.id, payment_url: checkout.url, page: returnPageForKind(product.kind) });
       }
       if (provider.mode === "redirect") {
         await sqlRun("UPDATE payment_orders SET checkout_url = ?, provider_ref = COALESCE(?, provider_ref), updated_at = ? WHERE id = ?", [checkout.url, checkout.providerRef || null, nowIso(), order.id]);
@@ -659,13 +673,23 @@ export function createPaymentRoutes(deps) {
     const order = await sqlGet("SELECT * FROM payment_orders WHERE id = ? AND user_id = ?", [ref, session.user.id]);
     if (!order) return sendJson(res, 404, { ok: false, error: "order_not_found" });
     let delivery = null;
+    const orderMeta = parseMeta(order.meta);
+    const orderKind = orderMeta.deliveryKind || (order.product === "smc_license" ? "mt5_license" : "premium_days");
     if (order.status === "paid" && order.fulfilled_at) {
-      if (order.product === "smc_license") {
+      const licenceInfo = async () => {
         const licence = await sqlGet("SELECT status, expires_on, account_1, account_2 FROM mt5_licenses WHERE order_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 1", [order.id, session.user.id]);
-        delivery = licence ? { kind: "smc_license", status: licence.status, expiresOn: licence.expires_on || null, accountsRequired: !licence.account_1 } : { kind: "smc_license", status: "processing" };
-      } else {
+        return licence ? { status: licence.status, expiresOn: licence.expires_on || null, accountsRequired: !licence.account_1 } : { status: "processing" };
+      };
+      const premiumInfo = async () => {
         const user = await sqlGet("SELECT plan, premium_until FROM users WHERE id = ?", [session.user.id]);
-        delivery = { kind: "premium", active: user?.plan === "premium", expiresAt: user?.premium_until || null };
+        return { active: user?.plan === "premium", expiresAt: user?.premium_until || null };
+      };
+      if (orderKind === PACK_KIND) {
+        delivery = { kind: "pack", licence: await licenceInfo(), premium: await premiumInfo() };
+      } else if (LICENCE_KINDS.has(orderKind)) {
+        delivery = { kind: "smc_license", ...(await licenceInfo()) };
+      } else {
+        delivery = { kind: "premium", ...(await premiumInfo()) };
       }
     }
     let paymentUrl = null;
@@ -676,7 +700,7 @@ export function createPaymentRoutes(deps) {
       } catch { /* invalid stored links are not returned */ }
     }
     return sendJson(res, 200, {
-      ok: true, ref: order.id, product: order.product, status: order.status,
+      ok: true, ref: order.id, product: order.product, status: order.status, page: returnPageForKind(orderKind),
       total: Number(order.amount), currency: order.currency, payment_url: paymentUrl,
       claimedAt: parseMeta(order.meta).clientPaymentClaim?.reportedAt || null,
       delivery,
@@ -931,6 +955,7 @@ export function createPaymentRoutes(deps) {
       const automatic = linkedPromo?.mode === "auto" ? await applyPromotion(product, linkedPromo) : null;
       const item = { id: product.id, label: product.label, amount: product.amount, currency: product.currency };
       if (automatic && automatic.finalAmount < product.amount) item.discountedAmount = automatic.finalAmount;
+      if (product.compareAt && product.compareAt > product.amount) item.compareAt = product.compareAt;
       result.push(item);
     }
     return sendJson(res, 200, { products: result });
@@ -964,7 +989,7 @@ export function createPaymentRoutes(deps) {
     const promo = (await getCatalogPromos()).find((item) => item.mode === "code" && item.code === code);
     const applied = product && promo ? await applyPromotion(product, promo) : null;
     if (!applied) return sendJson(res, 200, { ok: true, valid: false, message: "Code invalide ou indisponible." });
-    return sendJson(res, 200, { ok: true, valid: true, productId, baseAmount: product.amount, discount: applied.discount, amount: applied.finalAmount, currency: product.currency, banner: promo.banner || "" });
+    return sendJson(res, 200, { ok: true, valid: true, productId, baseAmount: product.amount, compareAt: product.compareAt || null, discount: applied.discount, amount: applied.finalAmount, currency: product.currency, banner: promo.banner || "" });
   }
 
   async function handleAdminCatalog(req, res, method, path) {
@@ -980,9 +1005,14 @@ export function createPaymentRoutes(deps) {
       const label = typeof body?.label === "string" ? body.label.trim().slice(0, 120) : "";
       const description = typeof body?.description === "string" ? body.description.trim().slice(0, 500) : "";
       const kind = String(body?.kind || ""); const amount = Number(body?.amount); const currency = String(body?.currency || "").trim().toUpperCase();
-      if (label.length < 2 || !["premium_days","mt5_license","manual"].includes(kind) || !Number.isFinite(amount) || amount < 1 || amount > 1e9 || !/^[A-Z]{3}$/.test(currency) || typeof body?.active !== "boolean") return sendJson(res, 400, { ok: false, error: "invalid_product" });
-      const days = kind === "premium_days" ? Number(body?.days) : 0;
-      if (kind === "premium_days" && (!Number.isInteger(days) || days < 1 || days > 3650)) return sendJson(res, 400, { ok: false, error: "invalid_product_days" });
+      if (label.length < 2 || !["premium_days","mt5_license",PACK_KIND,"manual"].includes(kind) || !Number.isFinite(amount) || amount < 1 || amount > 1e9 || !/^[A-Z]{3}$/.test(currency) || typeof body?.active !== "boolean") return sendJson(res, 400, { ok: false, error: "invalid_product" });
+      const grantsPremium = kind === "premium_days" || kind === PACK_KIND;
+      const days = grantsPremium ? Number(body?.days) : 0;
+      if (grantsPremium && (!Number.isInteger(days) || days < 1 || days > 3650)) return sendJson(res, 400, { ok: false, error: "invalid_product_days" });
+      // Prix barré (ancien prix) : facultatif, mais forcément supérieur au prix de vente.
+      const rawCompare = body?.compareAt;
+      const compareAt = rawCompare === null || rawCompare === undefined || rawCompare === "" || Number(rawCompare) === 0 ? null : Number(rawCompare);
+      if (compareAt !== null && (!Number.isFinite(compareAt) || compareAt <= amount || compareAt > 1e9)) return sendJson(res, 400, { ok: false, error: "invalid_compare_at", message: "Le prix barré doit être supérieur au prix de vente." });
       const suppliedId = body?.id != null && body.id !== "";
       const slug = label.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 70);
       const id = suppliedId ? String(body.id) : slug;
@@ -992,9 +1022,9 @@ export function createPaymentRoutes(deps) {
       if (!suppliedId && beforeRow) return sendJson(res, 409, { ok: false, error: "product_id_exists" });
       const before = beforeRow ? catalogProduct(beforeRow) : null;
       const sort = Number(beforeRow?.sort ?? (await sqlGet("SELECT COALESCE(MAX(sort),-1)+1 AS n FROM catalog_products"))?.n) || 0;
-      await sqlRun(`INSERT INTO catalog_products (id,label,description,kind,days,amount,currency,active,sort,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (id) DO UPDATE SET label=excluded.label,description=excluded.description,kind=excluded.kind,days=excluded.days,amount=excluded.amount,currency=excluded.currency,active=excluded.active,updated_at=excluded.updated_at`,
-      [id,label,description,kind,days,amount,currency,body.active?1:0,sort,beforeRow?.created_at||stamp,stamp]);
+      await sqlRun(`INSERT INTO catalog_products (id,label,description,kind,days,amount,currency,compare_at,active,sort,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (id) DO UPDATE SET label=excluded.label,description=excluded.description,kind=excluded.kind,days=excluded.days,amount=excluded.amount,currency=excluded.currency,compare_at=excluded.compare_at,active=excluded.active,updated_at=excluded.updated_at`,
+      [id,label,description,kind,days,amount,currency,compareAt,body.active?1:0,sort,beforeRow?.created_at||stamp,stamp]);
       productCache = null; productCacheUntil = 0;
       const saved = catalogProduct(await sqlGet("SELECT * FROM catalog_products WHERE id = ?", [id]));
       await deps.logAdminAction?.(req, admin, "catalog_product_saved", id, { before, after: saved });

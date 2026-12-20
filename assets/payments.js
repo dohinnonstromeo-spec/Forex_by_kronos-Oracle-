@@ -25,25 +25,41 @@
     catch { return `${new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 2 }).format(Number(amount) || 0)} ${currency || ""}`; }
   }
 
-  function updatePrices(productId, { amount, baseAmount, currency }) {
-    document.querySelectorAll(`[data-checkout-price="${CSS.escape(productId)}"], [data-catalog-price="${CSS.escape(productId)}"]`).forEach((node) => {
+  // Prix de vente + prix barré (ancien prix, saisi dans l'admin ou prix avant promo) + badge « -x % ».
+  function updatePrices(productId, { amount, baseAmount, compareAt, currency }) {
+    const id = CSS.escape(productId);
+    document.querySelectorAll(`[data-checkout-price="${id}"], [data-catalog-price="${id}"]`).forEach((node) => {
       node.textContent = formatMoney(amount, currency);
     });
-    document.querySelectorAll(`[data-checkout-original="${CSS.escape(productId)}"]`).forEach((node) => {
-      const hasDiscount = Number.isFinite(Number(baseAmount)) && Number(baseAmount) > Number(amount);
-      node.textContent = hasDiscount ? formatMoney(baseAmount, currency) : "";
-      node.hidden = !hasDiscount;
+    const sale = Number(amount);
+    const candidates = [Number(baseAmount), Number(compareAt)].filter((value) => Number.isFinite(value) && value > sale);
+    const was = candidates.length ? Math.max(...candidates) : 0;
+    document.querySelectorAll(`[data-checkout-original="${id}"], [data-catalog-original="${id}"]`).forEach((node) => {
+      node.textContent = was ? formatMoney(was, currency) : "";
+      node.hidden = !was;
+    });
+    const percent = was ? Math.round((1 - sale / was) * 100) : 0;
+    document.querySelectorAll(`[data-price-badge="${id}"]`).forEach((node) => {
+      node.textContent = percent >= 1 ? `-${percent} %` : "";
+      node.hidden = percent < 1;
+    });
+    document.querySelectorAll(`[data-pack-line="${id}"]`).forEach((node) => {
+      node.textContent = was
+        ? `Obtiens le pack à ${formatMoney(sale, currency)} seulement au lieu de ${formatMoney(was, currency)}.`
+        : `Pack à ${formatMoney(sale, currency)} seulement.`;
     });
   }
 
+  let activeBox = null;
   function say(text, isError = false, html = null) {
-    if (!messageBox) return;
-    messageBox.hidden = false;
-    messageBox.classList.toggle("is-error", Boolean(isError));
+    const box = activeBox || messageBox;
+    if (!box) return;
+    box.hidden = false;
+    box.classList.toggle("is-error", Boolean(isError));
     if (html) {
-      messageBox.replaceChildren(html);
+      box.replaceChildren(html);
     } else {
-      messageBox.textContent = text;
+      box.textContent = text;
     }
   }
 
@@ -89,9 +105,9 @@
   }
 
   // Chaque produit a sa propre page de suivi : l'indicateur SMC et l'abonnement du site sont deux achats distincts.
-  function statusUrl(ref, product) {
-    const page = product === "smc_license" ? "/indicateur-smc" : "/paiement";
-    return `${page}?ref=${encodeURIComponent(ref)}`;
+  function statusUrl(ref, page) {
+    const target = page === "/indicateur-smc" ? "/indicateur-smc" : "/paiement";
+    return `${target}?ref=${encodeURIComponent(ref)}`;
   }
 
   // iKeePay peut envoyer ses signaux depuis ikeepay.com ou un sous-domaine (ex. checkout.ikeepay.com).
@@ -104,7 +120,7 @@
     }
   }
 
-  function openInlineCheckout(ref, rawUrl, product) {
+  function openInlineCheckout(ref, rawUrl, page) {
     let checkoutUrl;
     try {
       checkoutUrl = new URL(rawUrl);
@@ -139,7 +155,7 @@
     const finish = () => {
       window.removeEventListener("message", onMessage);
       modalRoot.replaceChildren();
-      window.location.assign(statusUrl(ref, product));
+      window.location.assign(statusUrl(ref, page));
     };
     const onMessage = async (event) => {
       if (!isIkeepayOrigin(event.origin) || event.source !== frame.contentWindow) return;
@@ -163,7 +179,7 @@
         await requestJson("/api/payments/claim", {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref }),
         });
-        window.location.assign(statusUrl(ref, product));
+        window.location.assign(statusUrl(ref, page));
       }
     };
     closeButton.addEventListener("click", finish);
@@ -177,7 +193,7 @@
     });
     if (status === 401) return say("", true, loginLinks(product));
     if (!data.ok) return say(data.message || "Le paiement est momentanément indisponible.", true);
-    if (data.mode === "inline" && data.ref && typeof data.payment_url === "string") return openInlineCheckout(data.ref, data.payment_url, product);
+    if (data.mode === "inline" && data.ref && typeof data.payment_url === "string") return openInlineCheckout(data.ref, data.payment_url, data.page);
     if (data.mode === "redirect" && typeof data.url === "string" && /^https:\/\//i.test(data.url)) return window.location.assign(data.url);
     say(data.message || "Cette commande ne peut pas être relancée depuis la page de suivi.", true);
   }
@@ -185,6 +201,7 @@
   async function startCheckout(button) {
     if (button.disabled) return;
     const product = button.dataset.checkoutProduct;
+    activeBox = button.closest("section")?.querySelector("[data-checkout-message]") || messageBox;
     const body = { product };
     if (selectedPromoCode && product === "premium_monthly") body.promoCode = selectedPromoCode;
     button.disabled = true;
@@ -200,7 +217,7 @@
       return say(data.message || "Le paiement est momentanément indisponible. Réessaie dans un instant.", true);
     }
     if (data.mode === "inline" && typeof data.ref === "string" && typeof data.payment_url === "string") {
-      openInlineCheckout(data.ref, data.payment_url, product);
+      openInlineCheckout(data.ref, data.payment_url, data.page);
       return;
     }
     if (data.mode === "redirect" && typeof data.url === "string" && /^https:\/\//i.test(data.url)) {
@@ -237,7 +254,9 @@
       return;
     }
     catalog = new Map(catalogData.products.map((item) => [item.id, item]));
-    catalog.forEach((item, id) => updatePrices(id, { amount: item.discountedAmount ?? item.amount, baseAmount: item.baseAmount ?? item.amount, currency: item.currency }));
+    catalog.forEach((item, id) => updatePrices(id, { amount: item.discountedAmount ?? item.amount, baseAmount: item.baseAmount ?? item.amount, compareAt: item.compareAt, currency: item.currency }));
+    // Les blocs liés à un produit (ex. le pack) ne s'affichent que si ce produit est en vente.
+    document.querySelectorAll("[data-product-section]").forEach((node) => { node.hidden = !catalog.has(node.dataset.productSection); });
     if (promoBanner && catalogData.banner) { promoBanner.textContent = catalogData.banner; promoBanner.hidden = false; }
     const reference = new URLSearchParams(window.location.search).get("ref");
     if (reference && trackingPanel) {
@@ -301,7 +320,13 @@
     if (data.status === "paid") {
       trackingPanel.append(trackingElement("h2", "Paiement confirmé. Merci !"));
       const delivery = data.delivery;
-      if (delivery?.kind === "smc_license") {
+      if (delivery?.kind === "pack") {
+        const licence = delivery.licence || {};
+        trackingPanel.append(trackingElement("p", delivery.premium?.active ? "Ton accès Premium est actif." : "Ton accès Premium est en cours d'activation."));
+        if (delivery.premium?.expiresAt) trackingPanel.append(trackingElement("p", `Accès valable jusqu'au ${delivery.premium.expiresAt}.`));
+        trackingPanel.append(trackingElement("p", `Ta licence SMC est ${LICENCE_STATUS[licence.status] || licence.status || "en préparation"}.`));
+        if (licence.accountsRequired) trackingPanel.append(trackingElement("p", "Indique tes comptes MT5 dans « Mes commandes et ma licence » pour préparer ton fichier."));
+      } else if (delivery?.kind === "smc_license") {
         const state = LICENCE_STATUS[delivery.status] || delivery.status || "en préparation";
         trackingPanel.append(trackingElement("p", `Ta licence est ${state}${delivery.expiresOn ? ` jusqu'au ${delivery.expiresOn}` : ""}.`));
         if (delivery.accountsRequired) trackingPanel.append(trackingElement("p", "Indique tes comptes MT5 dans « Mes commandes et ma licence » pour préparer ton fichier."));
@@ -326,7 +351,7 @@
       if (data.payment_url) {
         const resume = trackingElement("button", "Reprendre le paiement", "analysis-submit");
         resume.type = "button";
-        resume.addEventListener("click", () => openInlineCheckout(data.ref, data.payment_url, data.product));
+        resume.addEventListener("click", () => openInlineCheckout(data.ref, data.payment_url, data.page));
         actions.append(resume);
       }
       const verify = trackingElement("button", "Vérifier maintenant", "payment-method-button");
@@ -355,9 +380,9 @@
       if (trackingPanel) trackingPanel.replaceChildren(trackingElement("p", data.message || "Impossible de charger le suivi de cette commande. Réessaie."));
       return;
     }
-    const expectedPage = data.product === "smc_license" ? "/indicateur-smc" : "/paiement";
+    const expectedPage = data.page === "/indicateur-smc" ? "/indicateur-smc" : "/paiement";
     if (window.location.pathname.replace(/\.html$/, "") !== expectedPage) {
-      window.location.replace(statusUrl(data.ref, data.product));
+      window.location.replace(statusUrl(data.ref, data.page));
       return;
     }
     renderTracking(data);
@@ -440,7 +465,7 @@
     if (!panel || !list) return;
     const { status, data } = await requestJson("/api/payments/my-orders");
     if (status !== 200 || !data.ok) return;
-    const orders = (data.orders || []).filter((order) => order.product === "smc_license");
+    const orders = (data.orders || []).filter((order) => /^(smc_license|pack[-_])/.test(String(order.product)));
     const licences = data.licences || [];
     list.replaceChildren();
     if (!orders.length && !licences.length) {
@@ -480,13 +505,13 @@
       if (status !== 200 || !data.ok || !data.valid) {
         selectedPromoCode = "";
         const item = catalog.get(productId);
-        if (item) updatePrices(productId, { amount: item.discountedAmount ?? item.amount, baseAmount: item.baseAmount ?? item.amount, currency: item.currency });
+        if (item) updatePrices(productId, { amount: item.discountedAmount ?? item.amount, baseAmount: item.baseAmount ?? item.amount, compareAt: item.compareAt, currency: item.currency });
         if (promoResult) promoResult.textContent = data.message || "Impossible de vérifier ce code. Réessaie.";
         if (promoBanner) promoBanner.hidden = true;
         return;
       }
       selectedPromoCode = code;
-      updatePrices(productId, { amount: data.amount, baseAmount: data.baseAmount, currency: data.currency });
+      updatePrices(productId, { amount: data.amount, baseAmount: data.baseAmount, compareAt: data.compareAt, currency: data.currency });
       if (promoResult) promoResult.textContent = "Code appliqué : remise de " + formatMoney(data.discount, data.currency) + ".";
       if (promoBanner) { promoBanner.textContent = data.banner || "Code promotionnel appliqué."; promoBanner.hidden = false; }
     });
@@ -494,7 +519,7 @@
       if (promoInput.value.trim().toUpperCase() === selectedPromoCode) return;
       selectedPromoCode = "";
       const item = catalog.get("premium_monthly");
-      if (item) updatePrices("premium_monthly", { amount: item.discountedAmount ?? item.amount, baseAmount: item.baseAmount ?? item.amount, currency: item.currency });
+      if (item) updatePrices("premium_monthly", { amount: item.discountedAmount ?? item.amount, baseAmount: item.baseAmount ?? item.amount, compareAt: item.compareAt, currency: item.currency });
       if (promoResult) promoResult.hidden = true;
     });
   }
@@ -511,7 +536,7 @@
       const order = (data.orders || []).find((item) => item.id === orderId);
       if (order?.status === "paid") {
         loadMyLicences();
-        return say(order.product === "smc_license"
+        return say(/^(smc_license|pack[-_])/.test(String(order.product))
           ? "Paiement confirmé : merci ! Indique tes comptes MT5 dans « Mes commandes et ma licence » pour que ton fichier soit préparé."
           : "Paiement confirmé. Ton accès est activé : merci !");
       }

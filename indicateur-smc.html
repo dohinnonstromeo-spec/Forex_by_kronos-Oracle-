@@ -144,8 +144,8 @@
       <div class="pricing-card-premium smc-price">
         <div class="pricing-card-premium-inner">
           <span class="home-premium-badge">Paiement unique</span>
-          <strong><span data-checkout-price="smc_license">19 900 FCFA</span></strong>
-          <p class="pricing-tagline">Environ 31 $ pour 2 comptes MT5, mises à jour incluses.</p>
+          <strong><del data-checkout-original="smc_license" hidden></del><span data-checkout-price="smc_license">Tarif en chargement</span><span class="price-badge" data-price-badge="smc_license" hidden></span></strong>
+          <p class="pricing-tagline">Paiement unique pour 2 comptes MT5, mises à jour incluses.</p>
           <ul class="pricing-checklist">
             <li><span data-icon="check"></span>Fichier EX5 personnel pour MT5</li>
             <li><span data-icon="check"></span>2 numéros de compte MT5 autorisés</li>
@@ -163,6 +163,24 @@
         <div data-my-licences-list></div>
       </div>
       <p class="smc-disclaimer">Achat définitif, produit numérique préparé pour tes comptes après vérification du paiement. Outil d'analyse et d'assistance : les décisions restent les tiennes. Ce n'est ni un robot ni une garantie de gains.</p>
+    </section>
+    <section class="smc-section" id="pack" data-product-section="pack_noel" hidden>
+      <p class="analysis-kicker" style="text-align:center">Offre de Noël</p>
+      <h2 class="analysis-title" style="text-align:center">Pack Premium + Advanced SMC Suite</h2>
+      <div class="pricing-card-premium smc-price">
+        <div class="pricing-card-premium-inner">
+          <span class="home-premium-badge">Pack Noël</span>
+          <strong><del data-checkout-original="pack_noel" hidden></del><span data-checkout-price="pack_noel">Tarif en chargement</span><span class="price-badge" data-price-badge="pack_noel" hidden></span></strong>
+          <p class="pricing-tagline" data-pack-line="pack_noel"></p>
+          <ul class="pricing-checklist">
+            <li><span data-icon="check"></span>Abonnement Premium 30 jours</li>
+            <li><span data-icon="check"></span>Licence Advanced SMC Suite, 2 comptes MT5</li>
+            <li><span data-icon="check"></span>Mises à jour et support WhatsApp</li>
+          </ul>
+          <button type="button" class="analysis-submit" data-checkout-product="pack_noel" data-checkout-label="Obtenir le pack" disabled>Chargement du paiement…</button>
+          <div class="checkout-message" data-checkout-message role="status" aria-live="polite" hidden></div>
+        </div>
+      </div>
     </section>
     <section class="payment-checkout ikeepay-tracking" data-payment-tracking aria-live="polite" hidden></section>
     <div data-ikeepay-modal-root></div>

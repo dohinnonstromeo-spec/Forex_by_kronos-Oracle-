@@ -32,3 +32,6 @@
 .sh-compact .sh-inner{grid-template-columns:1fr;padding:56px 22px 8px;min-height:0}
 .sh-compact .sh-artwrap{order:-1}
 .sh-compact .sh-art{width:min(70%,300px)}
+
+.sh-card[hidden]{display:none}
+.sh-off{display:inline-block;margin-left:8px;padding:2px 8px;border-radius:999px;background:rgb(var(--sh-glow));color:#10241b;font-size:12px;font-style:normal;font-weight:800;vertical-align:middle}

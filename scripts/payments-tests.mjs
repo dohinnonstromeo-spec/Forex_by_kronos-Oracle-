@@ -193,7 +193,9 @@ test("iKeePay inline checkout returns the public checkout URL and creates no ord
   assert.equal(url.searchParams.get("currency"), "XOF");
   assert.equal(url.searchParams.get("order_id"), checkout.res.body.ref);
   assert.equal(url.searchParams.get("email"), "ama@test.dev");
-  assert.equal(url.searchParams.get("redirect_url"), `https://site.test/paiement?ref=${checkout.res.body.ref}`);
+  // La licence SMC a sa propre page de suivi : jamais celle de l'abonnement Premium.
+  assert.equal(url.searchParams.get("redirect_url"), `https://site.test/indicateur-smc?ref=${checkout.res.body.ref}`);
+  assert.equal(checkout.res.body.page, "/indicateur-smc");
   assert.doesNotMatch(checkout.res.body.payment_url, /never-in-url/);
   assert.deepEqual(await resolvePaymentProvider({ PAYMENT_PROVIDER: "ikeepay_inline", IKEEPAY_PUBLIC_KEY: "pk_public_test" }).verifyTransaction(), { enabled: false, verified: false });
   assert.equal(ctx.db.prepare("SELECT status FROM payment_orders WHERE id=?").get(checkout.res.body.ref).status, "pending");
@@ -655,4 +657,42 @@ test("webhook iKeePay de bout en bout : jeton dans l'adresse, commande payée un
   await call("POST", "/api/payments/webhook?k=tok", { rawBody: raw });
   assert.equal(db.prepare("SELECT status FROM payment_orders WHERE id = ?").get(orderId).status, "paid");
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM mt5_licenses").get().n, 1);
+});
+
+
+test("prix barré : enregistré par l'admin, exposé au public, toujours supérieur au prix de vente", async () => {
+  const ctx = setup();
+  const bad = await ctx.call("POST", "/api/admin/v2/catalog/product", { body: { id: "premium_monthly", label: "Premium", kind: "premium_days", days: 30, amount: 3000, compareAt: 3000, currency: "XOF", active: true } });
+  assert.equal(bad.res.status, 400);
+  assert.equal(bad.res.body.error, "invalid_compare_at");
+  const ok = await ctx.call("POST", "/api/admin/v2/catalog/product", { body: { id: "premium_monthly", label: "Premium", kind: "premium_days", days: 30, amount: 3000, compareAt: 9000, currency: "XOF", active: true } });
+  assert.equal(ok.res.status, 200);
+  assert.equal(ok.res.body.product.compareAt, 9000);
+  const catalog = await ctx.call("GET", "/api/catalog");
+  const premium = catalog.res.body.products.find((item) => item.id === "premium_monthly");
+  assert.equal(premium.amount, 3000);
+  assert.equal(premium.compareAt, 9000);
+  // Sans prix barré, le champ n'apparaît pas du tout.
+  assert.equal(catalog.res.body.products.find((item) => item.id === "smc_license").compareAt, undefined);
+  const cleared = await ctx.call("POST", "/api/admin/v2/catalog/product", { body: { id: "premium_monthly", label: "Premium", kind: "premium_days", days: 30, amount: 3000, compareAt: "", currency: "XOF", active: true } });
+  assert.equal(cleared.res.body.product.compareAt, null);
+});
+
+test("pack Premium + SMC : une commande livre l'abonnement et la licence, une seule fois", async () => {
+  const ctx = setup();
+  const noDays = await ctx.call("POST", "/api/admin/v2/catalog/product", { body: { label: "Pack Noël", kind: "pack_premium_smc", days: 0, amount: 5000, currency: "XOF", active: true } });
+  assert.equal(noDays.res.status, 400);
+  const saved = await ctx.call("POST", "/api/admin/v2/catalog/product", { body: { label: "Pack Noël", kind: "pack_premium_smc", days: 30, amount: 5000, compareAt: 24000, currency: "XOF", active: true } });
+  assert.equal(saved.res.status, 200);
+  const id = saved.res.body.product.id;
+  const checkout = await ctx.call("POST", "/api/payments/checkout", { body: { product: id, whatsapp: "+229 01 97 96 10 67" } });
+  assert.equal(checkout.res.status, 200);
+  const orderId = checkout.res.body.orderId;
+  assert.equal((await ctx.call("POST", "/api/admin/orders/mark-paid", { body: { orderId } })).res.status, 200);
+  assert.equal((await ctx.call("POST", "/api/admin/orders/mark-paid", { body: { orderId } })).res.status, 409);
+  assert.deepEqual(ctx.premiumCalls, [{ userId: "u1", days: 30, source: "payment" }]);
+  const licences = ctx.db.prepare("SELECT * FROM mt5_licenses WHERE order_id = ?").all(orderId);
+  assert.equal(licences.length, 1);
+  assert.equal(licences[0].status, "draft");
+  assert.equal(licences[0].whatsapp, "+229 01 97 96 10 67");
 });

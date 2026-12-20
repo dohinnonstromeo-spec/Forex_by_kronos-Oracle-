@@ -532,6 +532,20 @@ async function ensureRelationalTablesImpl() {
       [product.id, product.label, "", kind, Number(product.days) || 0, product.amount, product.currency, sort, createdAt, createdAt]);
     }
   }
+  // Prix barré (ancien prix) affiché à côté du prix de vente, géré depuis l'admin.
+  await ensureColumn("catalog_products", "compare_at real");
+  // Tarifs de fin d'année, appliqués UNE seule fois puis pilotés depuis l'admin
+  // (Catalogue & Promos). Les lignes déjà dotées d'un prix barré ne sont jamais touchées.
+  const noelPrices = await sqlGet("SELECT name FROM schema_migrations WHERE name = ?", ["catalog-noel-2026-prices"]);
+  if (!noelPrices && !schemaMigrationFailures.length) {
+    const stamp = new Date().toISOString();
+    await sqlRun("UPDATE catalog_products SET amount = ?, currency = 'XOF', compare_at = ?, updated_at = ? WHERE id = 'premium_monthly' AND compare_at IS NULL", [3000, 9000, stamp]);
+    await sqlRun("UPDATE catalog_products SET amount = ?, currency = 'XOF', compare_at = ?, updated_at = ? WHERE id = 'smc_license' AND compare_at IS NULL", [2000, 15000, stamp]);
+    await sqlRun(`INSERT INTO catalog_products (id,label,description,kind,days,amount,currency,compare_at,active,sort,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,1,?,?,?) ON CONFLICT (id) DO NOTHING`,
+    ["pack_noel", "Pack Noël Viceinté — Premium + licence SMC", "Abonnement Premium 30 jours et licence Advanced SMC Suite (2 comptes MT5) réunis.", "pack_premium_smc", 30, 5000, "XOF", 24000, 10, stamp, stamp]);
+    await sqlRun(`INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET applied_at = excluded.applied_at`, ["catalog-noel-2026-prices", stamp]);
+  }
   // Tables created before this column existed need it added on top -- ALTER TABLE
   // ADD COLUMN, not CREATE TABLE IF NOT EXISTS, actually reaches an existing table.
   // Swallowing "already exists" makes this safe to call on every startup regardless
@@ -863,7 +877,7 @@ const SITE_CONTENT_REGISTRY = [
   { key: "global.footer.copyright_lite", page: "paiement / connexion / inscription / dashboard / analyse / mot de passe", label: "Ligne de copyright \"Analyses IA éducatives\"", richText: true },
   { key: "legal.footer.copyright", page: "legal.html / 404.html", label: "Ligne de copyright \"Outils éducatifs\"", richText: true },
   { key: "pricing.premium.badge", page: "index.html / paiement.html", label: "Badge \"Premium\" (offre)", richText: false },
-  { key: "pricing.premium.price", page: "index.html / paiement.html", label: "Prix Premium affiché", richText: true },
+  { key: "pricing.premium.price", page: "index.html / paiement.html", label: "Prix Premium affiché (ancien : le prix réel vient maintenant de Catalogue & Promos)", richText: true },
   { key: "pricing.premium.features", page: "index.html / paiement.html", label: "Description de l'offre Premium", richText: false },
   { key: "pricing.premium.cta", page: "index.html", label: "Bouton \"S'abonner maintenant\"", richText: false },
 

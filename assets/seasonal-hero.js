@@ -167,12 +167,17 @@ function fx(canvas, th) {
 var PRODUCTS = [
   { id: "premium_monthly", title: "Abonnement Oracle Premium", text: "Analyses, signaux et tableau de bord complets sur votre espace membre.", href: "/#pricing", cta: "Voir l'abonnement" },
   { id: "smc_license", title: "Licence Advanced SMC Suite", text: "L'indicateur MetaTrader 5, acheté à part : compatible avec l'abonnement.", href: "/indicateur-smc.html#licence", cta: "Voir la licence" },
+  // Carte du pack : visible seulement si le produit existe et est en vente dans le catalogue admin.
+  { id: "pack_noel", title: "Pack Noël : Premium + SMC", text: "L'abonnement Premium et la licence Advanced SMC Suite réunis.", href: "/indicateur-smc.html#pack", cta: "Profiter du pack", optional: true },
 ];
 function money(a, c) { try { return new Intl.NumberFormat("fr-FR", { style: "currency", currency: c, maximumFractionDigits: 0 }).format(a); } catch (e) { return a + " " + c; } }
 function cardsBlock(prices) {
   return el("div", { "class": "sh-cards" }, PRODUCTS.map(function (p) {
     var price = el("span", { "class": "sh-price" }); prices[p.id] = price;
-    return el("article", { "class": "sh-card" }, [el("h3", { text: p.title }), el("p", { text: p.text }), price, el("a", { "class": "sh-cta sm", href: p.href, text: p.cta })]);
+    var attrs = { "class": "sh-card" }; if (p.optional) attrs.hidden = "";
+    var card = el("article", attrs, [el("h3", { text: p.title }), el("p", { text: p.text }), price, el("a", { "class": "sh-cta sm", href: p.href, text: p.cta })]);
+    price.card = card;
+    return card;
   }));
 }
 function loadPrices(prices) {
@@ -182,9 +187,13 @@ function loadPrices(prices) {
       var t = prices[p.id];
       if (!t || !(p.amount > 0)) return;
       var now = p.discountedAmount > 0 && p.discountedAmount < p.amount ? p.discountedAmount : p.amount;
+      var was = p.compareAt > now ? p.compareAt : (now !== p.amount ? p.amount : 0);
+      if (t.card) t.card.hidden = false;
       t.textContent = "";
-      if (now !== p.amount) t.appendChild(el("s", { text: money(p.amount, p.currency) }));
+      if (was) t.appendChild(el("s", { text: money(was, p.currency) }));
       t.appendChild(document.createTextNode(money(now, p.currency)));
+      var pct = was ? Math.round((1 - now / was) * 100) : 0;
+      if (pct >= 1) t.appendChild(el("em", { "class": "sh-off", text: "-" + pct + " %" }));
     });
   }).catch(function () {});
 }

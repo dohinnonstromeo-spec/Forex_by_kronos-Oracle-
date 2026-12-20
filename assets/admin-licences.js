@@ -15,7 +15,7 @@
   if (token && tokenForm?.elements?.token) tokenForm.elements.token.value = token;
 
   const STATUS_LABELS = { pending: "En attente", paid: "Payée", review: "À vérifier", failed: "Échouée", cancelled: "Annulée", draft: "Brouillon", delivered: "Livrée", disabled: "Désactivée" };
-  const PRODUCT_LABELS = { premium_monthly: "Premium 30 jours", smc_license: "Licence SMC" };
+  const PRODUCT_LABELS = { premium_monthly: "Premium 30 jours", smc_license: "Licence SMC", pack_noel: "Pack Noël (Premium + SMC)" };
 
   function say(text, isError = false) {
     messageBox.textContent = text;

@@ -59,7 +59,7 @@
         <div class="pricing-card-premium-inner">
           <span class="pricing-ribbon">Le plus complet</span>
           <span class="home-premium-badge" data-cms="pricing.premium.badge">Premium</span>
-          <strong><span data-catalog-price="premium_monthly">Tarif en chargement</span> <small>/ mois</small></strong>
+          <strong><del data-catalog-original="premium_monthly" hidden></del><span data-catalog-price="premium_monthly">Tarif en chargement</span> <small>/ mois</small><span class="price-badge" data-price-badge="premium_monthly" hidden></span></strong>
           <p class="pricing-tagline" data-cms="pricing.premium.features">Signaux, analyse charts IA, chatbot trading, performances et intelligence marché.</p>
           <ul class="pricing-checklist">
             <li><span data-icon="check"></span>Analyses IA illimitées</li>
@@ -74,7 +74,7 @@
     </section>
 
     <section class="payment-checkout" aria-label="Paiement" data-premium-form data-checkout-block>
-      <p class="analysis-subtitle">Total : <del data-checkout-original="premium_monthly" hidden></del> <strong data-checkout-price="premium_monthly">Tarif en chargement</strong> pour 30 jours d'accès Premium.</p>
+      <p class="analysis-subtitle">Total : <del data-checkout-original="premium_monthly" hidden></del> <strong data-checkout-price="premium_monthly">Tarif en chargement</strong> <span class="price-badge" data-price-badge="premium_monthly" hidden></span> pour 30 jours d'accès Premium.</p>
       <div class="payment-promo-row">
         <label for="payment-promo-code">Code promotionnel</label>
         <input id="payment-promo-code" type="text" maxlength="32" autocomplete="off" data-promo-code>

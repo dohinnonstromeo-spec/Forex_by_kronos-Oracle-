@@ -5195,3 +5195,9 @@ body {
     transition: none;
   }
 }
+
+
+/* Prix barré et badge de réduction (catalogue piloté depuis l'admin) */
+del[data-catalog-original], del[data-checkout-original] { opacity: .55; margin-right: 10px; font-weight: 400; font-size: .72em; text-decoration-thickness: 2px; }
+.price-badge { display: inline-block; margin-left: 10px; padding: 3px 10px; border-radius: 999px; background: #d8b765; color: #1b1405; font-size: .62em; font-weight: 800; letter-spacing: .02em; vertical-align: middle; }
+.price-badge[hidden], del[hidden] { display: none; }

@@ -44,7 +44,7 @@ const DEMO = {
   ] },
   "/api/admin/v2/catalog": {
     products: [
-      { id: "premium_monthly", label: "Premium mensuel", description: "Accès complet aux analyses", kind: "premium_days", days: 30, amount: 9900, currency: "XOF", active: true },
+      { id: "premium_monthly", label: "Premium mensuel", description: "Accès complet aux analyses", kind: "premium_days", days: 30, amount: 3000, compareAt: 9000, currency: "XOF", active: true },
       { id: "smc_license", label: "Advanced SMC Suite — licence 2 comptes MT5", description: "", kind: "mt5_license", days: 0, amount: 19900, currency: "XOF", active: true },
     ],
     promos: [
@@ -161,21 +161,39 @@ async function members(m) {
 }
 
 /* ---------- Catalogue & Promotions ---------- */
-const KINDS = { premium_days: "Abonnement premium", mt5_license: "Licence MT5", manual: "Livraison manuelle" };
+const KINDS = { premium_days: "Abonnement premium", mt5_license: "Licence MT5", pack_premium_smc: "Pack Premium + licence SMC", manual: "Livraison manuelle" };
+const CURRENCIES = [["XOF", "XOF — Franc CFA (seule devise acceptée par iKeePay)"], ["EUR", "EUR — Euro"], ["USD", "USD — Dollar US"]];
 
-function productForm(p, reload) {
+function productForm(p, reload, all = []) {
   const f = {
     label: h("input", { value: p.label || "" }), description: h("input", { value: p.description || "" }),
     kind: sel(Object.entries(KINDS), p.kind || "manual"), days: h("input", { type: "number", min: "0", value: p.days ?? 30 }),
-    amount: h("input", { type: "number", min: "1", value: p.amount ?? "" }), currency: h("input", { value: p.currency || "XOF", maxlength: "3" }),
+    amount: h("input", { type: "number", min: "1", value: p.amount ?? "" }),
+    compareAt: h("input", { type: "number", min: "0", value: p.compareAt ?? "", placeholder: "Ex. 9000 (laisser vide = pas de prix barré)" }),
+    currency: sel(CURRENCIES.some(([c]) => c === (p.currency || "XOF")) ? CURRENCIES : [...CURRENCIES, [p.currency, p.currency]], p.currency || "XOF"),
     active: sel([["1", "Actif (en vente)"], ["0", "Masqué"]], p.active === false ? "0" : "1"),
   };
+  const preview = h("p", { class: "sub" });
+  const drawPreview = () => {
+    const sale = Number(f.amount.value), was = Number(f.compareAt.value);
+    preview.textContent = sale > 0 && was > sale
+      ? "Aperçu : " + num(was) + " (barré) → " + num(sale) + " " + f.currency.value + "  ·  badge -" + Math.round((1 - sale / was) * 100) + " %"
+      : "Aperçu : " + (sale > 0 ? num(sale) + " " + f.currency.value : "—") + (f.compareAt.value && !(was > sale) ? "  ·  le prix barré doit être supérieur au prix de vente" : "");
+  };
+  [f.amount, f.compareAt, f.currency].forEach((x) => x.addEventListener("input", drawPreview));
+  drawPreview();
+  // Pack : « au lieu de » = somme des prix barrés (à défaut, des prix) de l'abonnement et de la licence en vente.
+  const sumBtn = h("button", { class: "btn", type: "button", onclick: () => {
+    const parts = all.filter((x) => x.active && x.id !== p.id && (x.kind === "premium_days" || x.kind === "mt5_license"));
+    f.compareAt.value = parts.reduce((total, x) => total + (x.compareAt || x.amount), 0) || "";
+    drawPreview();
+  } }, "Calculer : somme des prix barrés (Premium + SMC)");
   const close = modal([h("h2", {}, p.id ? "Modifier le service" : "Nouveau service"),
-    field("Nom", f.label), field("Description", f.description), field("Type de livraison", f.kind), field("Durée en jours (abonnement)", f.days),
-    field("Prix", f.amount), field("Devise (3 lettres)", f.currency), field("Statut", f.active),
+    field("Nom", f.label), field("Description", f.description), field("Type de livraison (Pack = abonnement + licence)", f.kind), field("Durée Premium en jours (abonnement ou pack)", f.days),
+    field("Prix de vente", f.amount), field("Prix barré (ancien prix, facultatif)", f.compareAt), sumBtn, preview, field("Devise", f.currency), field("Statut", f.active),
     h("div", { class: "row" },
       h("button", { class: "btn gold", onclick: async () => { try {
-        await act("/api/admin/v2/catalog/product", { id: p.id || null, label: f.label.value.trim(), description: f.description.value.trim(), kind: f.kind.value, days: Number(f.days.value), amount: Number(f.amount.value), currency: f.currency.value.trim().toUpperCase(), active: f.active.value === "1" }, "Service enregistré");
+        await act("/api/admin/v2/catalog/product", { id: p.id || null, label: f.label.value.trim(), description: f.description.value.trim(), kind: f.kind.value, days: Number(f.days.value), amount: Number(f.amount.value), compareAt: f.compareAt.value === "" ? null : Number(f.compareAt.value), currency: f.currency.value.trim().toUpperCase(), active: f.active.value === "1" }, "Service enregistré");
         close(); reload(); } catch (e) { toast(e.message, true); } } }, "Enregistrer"),
       h("button", { class: "btn", onclick: () => close() }, "Annuler"))]);
 }
@@ -210,9 +228,9 @@ async function catalog(m) {
   m.append(h("div", { class: "hero" }, h("p", { class: "eyebrow" }, "Pilotage"), h("h1", {}, "Catalogue & Promotions"),
     h("p", { class: "sub" }, "Vos services, leurs prix et vos offres. Le prix final est toujours calculé par le serveur.")));
   m.append(card("Services en vente",
-    h("div", { class: "row", style: "margin-bottom:12px" }, h("button", { class: "btn gold", onclick: () => productForm({}, reload) }, "+ Nouveau service")),
-    table(["Service", "Livraison", "Prix", "Statut"], d.products.map((p) => h("tr", { class: "click", onclick: () => productForm(p, reload) },
-      td(p.label), td(KINDS[p.kind] || p.kind), td(num(p.amount) + " " + p.currency),
+    h("div", { class: "row", style: "margin-bottom:12px" }, h("button", { class: "btn gold", onclick: () => productForm({}, reload, d.products) }, "+ Nouveau service")),
+    table(["Service", "Livraison", "Prix (barré → vente)", "Statut"], d.products.map((p) => h("tr", { class: "click", onclick: () => productForm(p, reload, d.products) },
+      td(p.label), td(KINDS[p.kind] || p.kind), td((p.compareAt ? num(p.compareAt) + " → " : "") + num(p.amount) + " " + p.currency + (p.compareAt ? "  (-" + Math.round((1 - p.amount / p.compareAt) * 100) + " %)" : "")),
       h("td", {}, h("span", { class: "badge" + (p.active ? " gold" : "") }, p.active ? "En vente" : "Masqué")))))));
   m.append(card("Promotions",
     h("div", { class: "row", style: "margin-bottom:12px" }, h("button", { class: "btn gold", onclick: () => promoForm({}, d.products, reload) }, "+ Nouvelle promotion")),
