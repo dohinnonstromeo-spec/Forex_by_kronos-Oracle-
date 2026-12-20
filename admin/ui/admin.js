@@ -255,16 +255,17 @@ const VIEWS = {
   content: ["Contenu", "Site", "✎", soon("Site", "Contenu du site", ["Tous les textes avec aperçu", "Historique et restauration"])],
   media: ["Médias", "Site", "▣", soon("Site", "Médias", ["Bibliothèque de photos", "Image par emplacement du site"])],
   themes: ["Thèmes", "Site", "◐", themes],
+  campaigns: ["Fêtes & campagnes", "Site", "✦", soon("Site", "Fêtes & campagnes", ["Thèmes de fêtes", "Promotions saisonnières"])],
   audit: ["Journal d'audit", "Système", "☰", audit],
   settings: ["Sécurité & équipe", "Système", "✦", soon("Système", "Sécurité & équipe", ["Rôles et permissions", "2FA et sessions", "Sauvegardes"])],
 };
 
 const ROLE_VIEWS = {
   super_admin: null,
-  admin: ["dashboard", "members", "catalog", "advisor", "finance", "robot", "requests", "licences", "content", "media", "themes"],
+  admin: ["dashboard", "members", "catalog", "advisor", "finance", "robot", "requests", "licences", "content", "media", "themes", "campaigns"],
   support: ["dashboard", "members", "licences"],
   finance: ["dashboard", "catalog", "advisor", "finance"],
-  contenu: ["dashboard", "content", "media", "themes"],
+  contenu: ["dashboard", "content", "media", "themes", "campaigns"],
   lecture_seule: ["dashboard"],
 };
 function visibleViews() {

@@ -16,6 +16,8 @@ test("admin permission map covers legacy admin endpoints and keeps support scope
   assert.equal(adminPermissionForPath("/api/admin/v2/media/slot"), "contenu");
   assert.equal(adminPermissionForPath("/api/admin/v2/themes"), "theme");
   assert.equal(adminPermissionForPath("/api/admin/v2/themes/activate"), "theme");
+  assert.equal(adminPermissionForPath("/api/admin/v2/campaigns"), "theme");
+  assert.equal(adminPermissionForPath("/api/admin/v2/campaigns/save"), "theme");
   assert.equal(adminPermissionForPath("/api/admin/v2/overview"), "overview");
   assert.equal(adminPermissionForPath("/api/admin/audit"), "equipe");
   assert.equal(adminPermissionForPath("/api/admin/v2/backups"), "equipe");

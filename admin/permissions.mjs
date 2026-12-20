@@ -29,6 +29,7 @@ export function adminPermissionForPath(pathname) {
   if (/^\/api\/admin\/v2\/ai(?:\/|$)/.test(pathname)) return "finance";
   if (/^\/api\/admin\/v2\/media(?:\/|$)/.test(pathname)) return "contenu";
   if (/^\/api\/admin\/v2\/themes(?:\/|$)/.test(pathname)) return "theme";
+  if (/^\/api\/admin\/v2\/campaigns(?:\/|$)/.test(pathname)) return "theme";
   if (/^\/api\/admin\/(members|grant-premium|revoke-premium)(\/|$)/.test(pathname)) return "membres";
   if (/^\/api\/admin\/site-content\//.test(pathname)) return "contenu";
   if (/^\/api\/admin\/trading-(pause|status)$/.test(pathname)) return "robot_pause";

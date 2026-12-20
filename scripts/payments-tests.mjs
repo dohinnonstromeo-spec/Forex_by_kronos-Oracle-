@@ -82,7 +82,7 @@ function setup(envOverrides = {}, { loggedIn = true, admin = true } = {}) {
   db.prepare("INSERT INTO users (id,name,email) VALUES (?,?,?)").run("u2", "Autre Test", "autre@test.dev");
   PAYMENT_SCHEMA_STATEMENTS.forEach((statement) => db.exec(statement));
   const premiumCalls = [];
-  const state = { body: {}, loggedIn, userId: "u1", userEmail: "ama@test.dev", plan: "free", role: "user", admin, audit: [], adminAuthStatus: 403, blockAdminFinance: false };
+  const state = { body: {}, loggedIn, adminLoggedIn: false, userId: "u1", userEmail: "ama@test.dev", plan: "free", role: "user", admin, audit: [], adminAuthStatus: 403, blockAdminFinance: false };
   const routes = createPaymentRoutes({
     env: envOverrides,
     sqlRun: async (sql, params = []) => db.prepare(sql).run(...params),
@@ -108,6 +108,7 @@ function setup(envOverrides = {}, { loggedIn = true, admin = true } = {}) {
     readBody: async () => state.body,
     requireAdmin: async () => (state.admin ? { ok: true, user: { id: "admin1", email: "admin@test.dev" } } : { ok: false, status: state.adminAuthStatus, error: "admin_required" }),
     currentSession: async () => (state.loggedIn ? { user: { id: state.userId, name: state.userId === "u1" ? "Ama Test" : "Autre Test", email: state.userEmail, plan: state.plan, role: state.role } } : null),
+    currentAdminSession: async () => (state.adminLoggedIn ? { user: { id: "u1", email: "ama@test.dev", adminRole: "super_admin" } } : null),
     activatePremium: async (userId, days, source) => { premiumCalls.push({ userId, days, source }); },
     publicOrigin: () => "https://site.test",
     logAdminAction: async (_req, _admin, action, target, detail) => { state.audit.push({ action, target, detail }); },
@@ -133,15 +134,16 @@ test("checkout : refuse sans connexion et produit inconnu", async () => {
   assert.equal((await call("POST", "/api/payments/checkout", { body: { product: "inconnu" } })).res.status, 400);
 });
 
-test("licence SMC distincte du Premium : free, premium illimité et admin peuvent commander", async () => {
+test("licence SMC distincte du Premium : free, premium illimité et session admin peuvent commander", async () => {
   for (const account of [
-    { plan: "free", role: "user" },
-    { plan: "premium", role: "user" },
-    { plan: "free", role: "admin" },
+    { plan: "free", role: "user", loggedIn: true },
+    { plan: "premium", role: "user", loggedIn: true },
+    { plan: "free", role: "admin", loggedIn: false, adminLoggedIn: true },
   ]) {
-    const ctx = setup({ PAYMENT_PROVIDER: "ikeepay_inline", IKEEPAY_PUBLIC_KEY: "pk_public_test" });
+    const ctx = setup({ PAYMENT_PROVIDER: "ikeepay_inline", IKEEPAY_PUBLIC_KEY: "pk_public_test" }, { loggedIn: account.loggedIn });
     ctx.state.plan = account.plan;
     ctx.state.role = account.role;
+    ctx.state.adminLoggedIn = Boolean(account.adminLoggedIn);
     const { res } = await ctx.call("POST", "/api/payments/checkout", { body: { product: "smc_license" } });
     assert.equal(res.status, 200, `${account.plan}/${account.role} should order the separate SMC product`);
     assert.equal(ctx.db.prepare("SELECT product FROM payment_orders WHERE id=?").get(res.body.ref).product, "smc_license");
@@ -513,6 +515,31 @@ test("catalogue public : réduction seulement si la promo automatique active est
   ctx.db.prepare("UPDATE campaigns SET promo_id = 'promo-campaign' WHERE id='season'").run();
   catalog = await ctx.call("GET", "/api/catalog");
   assert.equal(catalog.res.body.products.find((item) => item.id === "smc_license").discountedAmount, 17910);
+});
+
+test("campagnes admin : permission, validations, activation et journalisation", async () => {
+  const ctx = setup();
+  const base = { name: "Fêtes", theme: "noel", pill: "Offre", title: "Noël", highlight: "", text: "Trader avec méthode", ctaLabel: "Voir", ctaHref: "/#pricing", badge: "", startsAt: new Date(Date.now() - 1000).toISOString(), endsAt: new Date(Date.now() + 86_400_000).toISOString(), promoId: null, enabled: false, showCards: true };
+  ctx.state.admin = false;
+  assert.equal((await ctx.call("GET", "/api/admin/v2/campaigns")).res.status, 403);
+  ctx.state.admin = true;
+  const badTheme = await ctx.call("POST", "/api/admin/v2/campaigns/save", { body: { ...base, theme: "inconnu" } });
+  assert.equal(badTheme.res.status, 400);
+  const badLink = await ctx.call("POST", "/api/admin/v2/campaigns/save", { body: { ...base, ctaHref: "javascript:alert(1)" } });
+  assert.equal(badLink.res.status, 400);
+  const badDates = await ctx.call("POST", "/api/admin/v2/campaigns/save", { body: { ...base, startsAt: base.endsAt, endsAt: base.startsAt } });
+  assert.equal(badDates.res.status, 400);
+  const noPromo = await ctx.call("POST", "/api/admin/v2/campaigns/save", { body: { ...base, badge: "-20 %" } });
+  assert.equal(noPromo.res.status, 400);
+  assert.match(noPromo.res.body.message, /liée à une promotion du catalogue/);
+  const saved = await ctx.call("POST", "/api/admin/v2/campaigns/save", { body: base });
+  assert.equal(saved.res.status, 200);
+  assert.equal((await ctx.call("POST", "/api/admin/v2/campaigns/toggle", { body: { id: saved.res.body.id, enabled: true } })).res.status, 200);
+  const listed = await ctx.call("GET", "/api/admin/v2/campaigns");
+  assert.equal(listed.res.body.campaigns[0].enabled, true);
+  assert.deepEqual(listed.res.body.promos, []);
+  assert.ok(ctx.state.audit.some((entry) => entry.action === "campaign_saved"));
+  assert.ok(ctx.state.audit.some((entry) => entry.action === "campaign_toggled"));
 });
 
 test("promo : prix snapshot et consommation idempotente", async () => {

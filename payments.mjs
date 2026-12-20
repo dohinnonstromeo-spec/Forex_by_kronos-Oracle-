@@ -90,7 +90,7 @@ export const PAYMENT_SCHEMA_STATEMENTS = [
     id text PRIMARY KEY, name text NOT NULL, theme text NOT NULL, pill text NOT NULL DEFAULT '',
     title text NOT NULL, highlight text NOT NULL DEFAULT '', text text NOT NULL DEFAULT '',
     cta_label text NOT NULL DEFAULT '', cta_href text NOT NULL DEFAULT '/#pricing', badge text NOT NULL DEFAULT '',
-    starts_at text NOT NULL, ends_at text NOT NULL, promo_id text, enabled integer NOT NULL DEFAULT 0,
+    starts_at text, ends_at text, promo_id text, enabled integer NOT NULL DEFAULT 0,
     show_cards integer NOT NULL DEFAULT 1, created_at text NOT NULL, updated_at text NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_campaigns_active ON campaigns(enabled, starts_at, ends_at)`,
@@ -481,12 +481,18 @@ export function createPaymentRoutes(deps) {
   }
 
   async function handleCheckout(req, res) {
-    const session = await deps.currentSession(req);
-    if (!session?.user) return sendJson(res, 401, { ok: false, error: "login_required", message: "Connecte-toi pour continuer." });
+    let session = await deps.currentSession(req);
     const body = await deps.readBody(req);
     const products = await getCatalogProducts();
     const product = products.find((item) => item.id === String(body?.product || ""));
     if (!product) return sendJson(res, 400, { ok: false, error: "unknown_product" });
+    if (!session?.user && product.id === "smc_license" && typeof deps.currentAdminSession === "function") {
+      const adminSession = await deps.currentAdminSession(req);
+      const adminId = String(adminSession?.user?.id || "");
+      const adminUser = adminId ? await sqlGet("SELECT id,name,email,plan,premium_until FROM users WHERE id = ?", [adminId]) : null;
+      if (adminUser && String(adminUser.email || "").toLowerCase() === String(adminSession.user.email || "").toLowerCase()) session = { user: adminUser };
+    }
+    if (!session?.user) return sendJson(res, 401, { ok: false, error: "login_required", message: "Connecte-toi pour continuer." });
 
     let appliedPromo = null;
     const promoCode = String(body?.promoCode || "").trim().toUpperCase().slice(0, 32);
@@ -1021,6 +1027,112 @@ export function createPaymentRoutes(deps) {
     return sendJson(res,404,{ok:false,error:"not_found"});
   }
 
+  const CAMPAIGN_THEMES = new Set(["noel", "nouvel-an", "saint-valentin", "aid", "paques", "independance", "black-friday", "perso"]);
+  const CAMPAIGN_FIELDS = [
+    ["name", 60], ["pill", 40], ["title", 60], ["highlight", 80], ["text", 160], ["ctaLabel", 30], ["badge", 40],
+  ];
+  function validateCampaignInput(body, { requireDates = false } = {}) {
+    const value = {};
+    const errors = {};
+    for (const [key, max] of CAMPAIGN_FIELDS) {
+      const text = typeof body?.[key] === "string" ? body[key].trim() : "";
+      if (text.length > max || /[<>]/.test(text)) errors[key] = "invalid_text";
+      value[key] = text;
+    }
+    value.theme = String(body?.theme || "");
+    if (!CAMPAIGN_THEMES.has(value.theme)) errors.theme = "invalid_theme";
+    value.ctaHref = String(body?.ctaHref || "").trim();
+    const href = value.ctaHref;
+    if (!(href.startsWith("/") && !href.startsWith("//") || href.startsWith("#") || /^https:\/\//i.test(href))) errors.ctaHref = "invalid_link";
+    else if (/^https:\/\//i.test(href)) { try { if (new URL(href).protocol !== "https:") errors.ctaHref = "invalid_link"; } catch { errors.ctaHref = "invalid_link"; } }
+    const dateValue = (input, key) => {
+      if (input == null || input === "") { value[key] = null; return null; }
+      const parsed = new Date(input);
+      if (!Number.isFinite(parsed.getTime())) { errors[key] = "invalid_date"; return null; }
+      value[key] = parsed.toISOString();
+      return parsed.getTime();
+    };
+    const startMs = dateValue(body?.startsAt, "startsAt");
+    const endMs = dateValue(body?.endsAt, "endsAt");
+    if (requireDates && (startMs === null || endMs === null)) errors.dates = "required";
+    if (startMs !== null && endMs !== null && endMs <= startMs) errors.endsAt = "must_follow_start";
+    value.promoId = String(body?.promoId || "").trim() || null;
+    value.enabled = body?.enabled === true || body?.enabled === "1" || body?.enabled === 1;
+    value.showCards = body?.showCards !== false && body?.showCards !== "0" && body?.showCards !== 0;
+    const announcesDiscount = CAMPAIGN_FIELDS.filter(([key]) => ["highlight", "text", "badge"].includes(key))
+      .some(([key]) => /\d+(?:[.,]\d+)?\s*%/.test(value[key]));
+    if (announcesDiscount && !value.promoId) errors.promoId = "discount_requires_promo";
+    return { ok: Object.keys(errors).length === 0, value, errors, announcesDiscount };
+  }
+
+  async function campaignPromoIsValid(promoId, announcesDiscount) {
+    if (!promoId) return !announcesDiscount;
+    const row = await sqlGet("SELECT * FROM promos WHERE id = ?", [promoId]);
+    if (!row) return false;
+    const promo = catalogPromo(row);
+    return promo.active && (!announcesDiscount || (promo.mode === "auto" && promoIsAvailable(promo, "smc_license")));
+  }
+
+  async function handleAdminCampaigns(req, res, method, path) {
+    const admin = await adminGuard(req, res);
+    if (!admin) return;
+    if (path === "/api/admin/v2/campaigns" && method === "GET") {
+      const [rows, promoRows] = await Promise.all([
+        sqlAll("SELECT * FROM campaigns ORDER BY created_at DESC,id"),
+        sqlAll("SELECT id,code FROM promos WHERE active = 1 ORDER BY created_at,id"),
+      ]);
+      return sendJson(res, 200, {
+        campaigns: rows.map((row) => ({ id: row.id, name: row.name, theme: row.theme, pill: row.pill, title: row.title, highlight: row.highlight, text: row.text, ctaLabel: row.cta_label, ctaHref: row.cta_href, badge: row.badge, startsAt: row.starts_at, endsAt: row.ends_at, promoId: row.promo_id, enabled: Boolean(Number(row.enabled)), showCards: Boolean(Number(row.show_cards)) })),
+        promos: promoRows.map((row) => ({ id: row.id, code: row.code || "" })),
+      });
+    }
+    if (method !== "POST") return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+    const body = await deps.readBody(req);
+    if (path.endsWith("/campaigns/save")) {
+      const checked = validateCampaignInput(body, { requireDates: body?.enabled === true || body?.enabled === "1" });
+      if (!checked.ok) return sendJson(res, 400, { ok: false, error: "invalid_campaign", errors: checked.errors, message: checked.errors.promoId ? "Une réduction annoncée doit être liée à une promotion du catalogue" : undefined });
+      if (!(await campaignPromoIsValid(checked.value.promoId, checked.announcesDiscount))) return sendJson(res, 400, { ok: false, error: "invalid_campaign_promo", message: "Une réduction annoncée doit être liée à une promotion du catalogue" });
+      const v = checked.value;
+      const id = String(body?.id || "").trim() || newId("cmp");
+      if (id.length > 100) return sendJson(res, 400, { ok: false, error: "invalid_campaign_id" });
+      const before = body?.id ? await sqlGet("SELECT * FROM campaigns WHERE id = ?", [id]) : null;
+      const stamp = nowIso();
+      if (before) {
+        await sqlRun("UPDATE campaigns SET name=?,theme=?,pill=?,title=?,highlight=?,text=?,cta_label=?,cta_href=?,badge=?,starts_at=?,ends_at=?,promo_id=?,enabled=?,show_cards=?,updated_at=? WHERE id=?", [v.name,v.theme,v.pill,v.title,v.highlight,v.text,v.ctaLabel,v.ctaHref,v.badge,v.startsAt,v.endsAt,v.promoId,v.enabled?1:0,v.showCards?1:0,stamp,id]);
+      } else {
+        await sqlRun("INSERT INTO campaigns (id,name,theme,pill,title,highlight,text,cta_label,cta_href,badge,starts_at,ends_at,promo_id,enabled,show_cards,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [id,v.name,v.theme,v.pill,v.title,v.highlight,v.text,v.ctaLabel,v.ctaHref,v.badge,v.startsAt,v.endsAt,v.promoId,v.enabled?1:0,v.showCards?1:0,stamp,stamp]);
+      }
+      const after = await sqlGet("SELECT * FROM campaigns WHERE id=?", [id]);
+      await deps.logAdminAction?.(req, admin, "campaign_saved", id, { before, after });
+      return sendJson(res, 200, { ok: true, id });
+    }
+    if (path.endsWith("/campaigns/toggle")) {
+      const id = String(body?.id || "").trim();
+      if (!id || typeof body?.enabled !== "boolean") return sendJson(res, 400, { ok: false, error: "invalid_campaign_toggle" });
+      const before = await sqlGet("SELECT * FROM campaigns WHERE id=?", [id]);
+      if (!before) return sendJson(res, 404, { ok: false, error: "campaign_not_found" });
+      if (body.enabled) {
+        const checked = validateCampaignInput({ ...before, ctaLabel: before.cta_label, ctaHref: before.cta_href, promoId: before.promo_id, startsAt: before.starts_at, endsAt: before.ends_at, showCards: before.show_cards, enabled: true }, { requireDates: true });
+        if (!checked.ok) return sendJson(res, 400, { ok: false, error: "invalid_campaign", errors: checked.errors });
+        if (!(await campaignPromoIsValid(checked.value.promoId, checked.announcesDiscount))) return sendJson(res, 400, { ok: false, error: "invalid_campaign_promo", message: "Une réduction annoncée doit être liée à une promotion du catalogue" });
+      }
+      await sqlRun("UPDATE campaigns SET enabled=?,updated_at=? WHERE id=?", [body.enabled ? 1 : 0, nowIso(), id]);
+      const after = await sqlGet("SELECT * FROM campaigns WHERE id=?", [id]);
+      await deps.logAdminAction?.(req, admin, "campaign_toggled", id, { before, after });
+      return sendJson(res, 200, { ok: true });
+    }
+    if (path.endsWith("/campaigns/delete")) {
+      const id = String(body?.id || "").trim();
+      if (!id || id.length > 100) return sendJson(res, 400, { ok: false, error: "invalid_campaign_id" });
+      const before = await sqlGet("SELECT * FROM campaigns WHERE id=?", [id]);
+      if (!before) return sendJson(res, 404, { ok: false, error: "campaign_not_found" });
+      await sqlRun("DELETE FROM campaigns WHERE id=?", [id]);
+      await deps.logAdminAction?.(req, admin, "campaign_deleted", id, { before, after: null });
+      return sendJson(res, 200, { ok: true });
+    }
+    return sendJson(res, 404, { ok: false, error: "not_found" });
+  }
+
   return async function handlePaymentRoute(req, res, url) {
     const path = url.pathname;
     const isPayments = path.startsWith("/api/payments/");
@@ -1028,10 +1140,11 @@ export function createPaymentRoutes(deps) {
     const isActiveCampaign = path === "/api/campaigns/active";
     const isPromoCheck = path === "/api/promo/check";
     const isAdminCatalog = path === "/api/admin/v2/catalog" || path.startsWith("/api/admin/v2/catalog/");
+    const isAdminCampaigns = path === "/api/admin/v2/campaigns" || path.startsWith("/api/admin/v2/campaigns/");
     const isAdminFinanceSummary = path === "/api/admin/v2/finance/summary";
     const isAdminOrders = path === "/api/admin/orders" || path.startsWith("/api/admin/orders/");
     const isAdminLicences = path === "/api/admin/mt5-licenses" || path.startsWith("/api/admin/mt5-licenses/");
-    if (!isPayments && !isPublicCatalog && !isActiveCampaign && !isPromoCheck && !isAdminCatalog && !isAdminOrders && !isAdminLicences && !isAdminFinanceSummary) return false;
+    if (!isPayments && !isPublicCatalog && !isActiveCampaign && !isPromoCheck && !isAdminCampaigns && !isAdminCatalog && !isAdminOrders && !isAdminLicences && !isAdminFinanceSummary) return false;
 
     await deps.ensureTables();
     await ensureCatalogSeed();
@@ -1055,6 +1168,10 @@ export function createPaymentRoutes(deps) {
     }
     if (isAdminCatalog) {
       await handleAdminCatalog(req, res, method, path);
+      return true;
+    }
+    if (isAdminCampaigns) {
+      await handleAdminCampaigns(req, res, method, path);
       return true;
     }
 

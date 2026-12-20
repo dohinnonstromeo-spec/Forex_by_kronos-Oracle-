@@ -195,3 +195,20 @@ test("paiement iKeePay inline : iframe restreinte, messages d'origine vérifiée
   assert.match(css, /\.ikeepay-modal[^\n]*width:min\(450px,100%\)/);
   assert.match(css, /\.ikeepay-modal[^\n]*height:min\(85vh/);
 });
+
+test("campagnes : design public limité aux deux pages prévues et module admin chargé", async () => {
+  const home = await read("index.html");
+  const smc = await read("indicateur-smc.html");
+  const payment = await read("paiement.html");
+  const admin = await read("admin/index.html");
+  const module = await read("admin/ui/modules-campaigns.js");
+  assert.match(home, /assets\/seasonal-hero\.css/);
+  assert.match(home, /assets\/seasonal-hero\.js/);
+  assert.match(smc, /assets\/seasonal-hero\.css/);
+  assert.match(smc, /assets\/seasonal-hero\.js/);
+  assert.doesNotMatch(payment, /assets\/seasonal-hero/);
+  assert.match(admin, /ui\/modules-campaigns\.js/);
+  assert.match(module, /campaigns\/save/);
+  assert.match(module, /campaigns\/toggle/);
+  assert.match(module, /campaigns\/delete/);
+});

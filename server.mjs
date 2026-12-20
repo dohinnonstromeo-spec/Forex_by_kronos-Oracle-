@@ -2989,6 +2989,7 @@ const handlePaymentRoute = createPaymentRoutes({
   readBody,
   requireAdmin,
   currentSession,
+  currentAdminSession: (req) => adminSecurity.currentAdminSession(req),
   activatePremium: activatePremiumFromPayment,
   publicOrigin: (req) => String(env.PUBLIC_ORIGIN || "").trim().replace(/\/+$/, "") || requestOrigin(req),
   log: (scope, message) => logOnce(scope, message),

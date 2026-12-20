@@ -242,6 +242,7 @@ test("admin console: login creates a scoped session, enforces role permissions, 
   const denied = await fetch(`${BASE}/api/admin/v2/team`);
   assert.equal(denied.status, 401);
   assert.equal((await fetch(`${BASE}/api/admin/v2/overview`)).status, 401);
+  assert.equal((await fetch(`${BASE}/api/admin/v2/campaigns`)).status, 401);
   assert.equal((await fetch(`${BASE}/api/admin/trading-status`)).status, 403);
   assert.equal((await postJson("/api/admin/auto-trade/authorize-live", { userId: "missing", authorized: true, confirm: "LIVE" })).status, 403);
   if (ADMIN_TOKEN) assert.equal((await postJson("/api/admin/auto-trade/authorize-live", { userId: "missing", authorized: true, confirm: "LIVE" }, { "X-Admin-Token": ADMIN_TOKEN })).status, 403);
