@@ -1458,7 +1458,7 @@ const SECURITY_CSP = [
   "img-src 'self' data:",
   "font-src 'self' https://fonts.gstatic.com data:",
   "connect-src 'self'",
-  "frame-src https://s.tradingview.com https://ikeepay.com",
+  "frame-src https://s.tradingview.com https://ikeepay.com https://*.ikeepay.com",
   "frame-ancestors 'self'",
   "object-src 'none'",
   "form-action 'self'",
@@ -1470,7 +1470,7 @@ function applySecurityHeaders(res, req) {
   res.setHeader("X-DNS-Prefetch-Control", "off");
   res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-  res.setHeader("Permissions-Policy", "geolocation=(), microphone=(), camera=(), payment=()");
+  res.setHeader("Permissions-Policy", "geolocation=(), microphone=(), camera=(), payment=(self \"https://ikeepay.com\")");
   res.setHeader("Content-Security-Policy", SECURITY_CSP);
   if (String(req?.url || "").split("?", 1)[0].startsWith("/api/")) {
     res.setHeader("Cache-Control", "no-store");

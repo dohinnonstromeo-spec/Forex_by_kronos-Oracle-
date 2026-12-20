@@ -187,7 +187,8 @@ test("paiement iKeePay inline : iframe restreinte, messages d'origine vérifiée
   const css = await read("assets/viceinte-design.css");
   assert.match(html, /data-payment-tracking/);
   assert.match(html, /data-ikeepay-modal-root/);
-  assert.match(js, /event\.origin !== "https:\/\/ikeepay\.com"/);
+  assert.match(js, /!isIkeepayOrigin\(event\.origin\)/);
+  assert.match(js, /hostname\.endsWith\("\.ikeepay\.com"\)/);
   assert.match(js, /event\.source !== frame\.contentWindow/);
   assert.match(js, /\/api\/payments\/claim/);
   assert.match(js, /setTimeout\(refreshTracking, 6000\)/);

@@ -90,6 +90,16 @@
 
   function statusUrl(ref) { return `/paiement?ref=${encodeURIComponent(ref)}`; }
 
+  // iKeePay peut envoyer ses signaux depuis ikeepay.com ou un sous-domaine (ex. checkout.ikeepay.com).
+  function isIkeepayOrigin(origin) {
+    try {
+      const url = new URL(origin);
+      return url.protocol === "https:" && (url.hostname === "ikeepay.com" || url.hostname.endsWith(".ikeepay.com"));
+    } catch {
+      return false;
+    }
+  }
+
   function openInlineCheckout(ref, rawUrl) {
     let checkoutUrl;
     try {
@@ -117,7 +127,6 @@
     const frame = document.createElement("iframe");
     frame.src = checkoutUrl.href;
     frame.title = "Formulaire de paiement iKeePay";
-    frame.referrerPolicy = "no-referrer";
     frame.allow = "payment";
     dialog.append(title, closeButton, frame);
     backdrop.append(dialog);
@@ -128,7 +137,7 @@
       window.location.assign(statusUrl(ref));
     };
     const onMessage = async (event) => {
-      if (event.origin !== "https://ikeepay.com" || event.source !== frame.contentWindow) return;
+      if (!isIkeepayOrigin(event.origin) || event.source !== frame.contentWindow) return;
       const message = typeof event.data === "string" ? event.data : event.data?.type || event.data?.event;
       if (message === "ikeepay-close") return finish();
       if (message === "ikeepay-success") {
