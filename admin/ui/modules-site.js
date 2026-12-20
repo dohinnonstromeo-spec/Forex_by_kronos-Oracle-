@@ -7,7 +7,7 @@ const D = {
   registry: [
     { key: "home.seo.title", page: "index.html", label: "Titre de l'onglet (accueil)", richText: false },
     { key: "home.hero.title", page: "index.html", label: "Titre principal de l'accueil", richText: false },
-    { key: "pricing.premium.price", page: "index.html / paiement.html", label: "Prix Premium affiché", richText: true },
+    { key: "pricing.premium.price", page: "index.html / paiement.html", label: "Prix Premium affiché (référence FCFA modifiable)", richText: true },
     { key: "global.footer.disclaimer", page: "toutes les pages", label: "Avertissement du pied de page", richText: false },
   ],
   overrides: { "home.hero.title": "Le trading, avec élégance." },

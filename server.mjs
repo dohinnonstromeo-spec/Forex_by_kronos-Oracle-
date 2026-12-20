@@ -878,7 +878,7 @@ const SITE_CONTENT_REGISTRY = [
   { key: "global.footer.copyright_lite", page: "paiement / connexion / inscription / dashboard / analyse / mot de passe", label: "Ligne de copyright \"Analyses IA éducatives\"", richText: true },
   { key: "legal.footer.copyright", page: "legal.html / 404.html", label: "Ligne de copyright \"Outils éducatifs\"", richText: true },
   { key: "pricing.premium.badge", page: "index.html / paiement.html", label: "Badge \"Premium\" (offre)", richText: false },
-  { key: "pricing.premium.price", page: "index.html / paiement.html", label: "Prix Premium affiché (ancien : le prix réel vient maintenant de Catalogue & Promos)", richText: true },
+  { key: "pricing.premium.price", page: "index.html / paiement.html", label: "Prix Premium affiché (référence FCFA modifiable)", richText: true },
   { key: "pricing.premium.features", page: "index.html / paiement.html", label: "Description de l'offre Premium", richText: false },
   { key: "pricing.premium.cta", page: "index.html", label: "Bouton \"S'abonner maintenant\"", richText: false },
 
@@ -956,7 +956,6 @@ const SITE_CONTENT_REGISTRY = [
   { key: "home.news.title", page: "index.html", label: "Titre section actualités", richText: false },
   { key: "home.signaux.kicker", page: "index.html", label: "Sur-titre section signaux", richText: false },
   { key: "home.signaux.title", page: "index.html", label: "Titre section signaux", richText: false },
-  { key: "home.signaux.skeleton_note", page: "index.html", label: "Texte pendant le chargement des signaux", richText: false },
   { key: "home.signaux.performance_title", page: "index.html", label: "Titre \"Performances · résultats réels\"", richText: false },
   { key: "home.intelligence.kicker", page: "index.html", label: "Sur-titre section intelligence", richText: false },
   { key: "home.intelligence.title", page: "index.html", label: "Titre section intelligence", richText: false },
@@ -986,14 +985,6 @@ const SITE_CONTENT_REGISTRY = [
   { key: "payment.hero.title", page: "paiement.html", label: "Titre \"S'abonner maintenant\"", richText: false },
   { key: "payment.hero.subtitle", page: "paiement.html", label: "Sous-titre de la page paiement", richText: false },
   { key: "payment.already_active", page: "paiement.html", label: "Message \"déjà Premium\"", richText: false },
-  { key: "payment.method.mobile.title", page: "paiement.html", label: "Carte \"Mobile Money\" - titre", richText: false },
-  { key: "payment.method.mobile.desc", page: "paiement.html", label: "Carte \"Mobile Money\" - description", richText: false },
-  { key: "payment.method.card.title", page: "paiement.html", label: "Carte \"Carte bancaire\" - titre", richText: false },
-  { key: "payment.method.card.desc", page: "paiement.html", label: "Carte \"Carte bancaire\" - description", richText: false },
-  { key: "payment.method.crypto.title", page: "paiement.html", label: "Carte \"Crypto\" - titre", richText: false },
-  { key: "payment.method.crypto.desc", page: "paiement.html", label: "Carte \"Crypto\" - description", richText: false },
-  { key: "payment.method.cta_soon", page: "paiement.html", label: "Bouton \"Bientôt disponible\" (les 3 cartes)", richText: false },
-  { key: "payment.note", page: "paiement.html", label: "Note de bas de page \"Lancement imminent\"", richText: true },
 
   // --- legal.html ---
   { key: "legal.seo.title", page: "legal.html", label: "Titre de l'onglet / SEO (mentions légales)", richText: false },

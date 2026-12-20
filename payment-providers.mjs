@@ -48,8 +48,14 @@ export function verifyHmacSignature(secret, rawBody, providedSignature) {
   return safeEqualText(computeWebhookSignature(secret, rawBody), provided);
 }
 
+// Lien d'aide unique (WhatsApp) : PAYMENT_SUPPORT_URL, sinon PAYMENT_MANUAL_CONTACT, sinon ce défaut.
+export function resolveSupportUrl(env = {}) {
+  const url = String(env.PAYMENT_SUPPORT_URL || env.PAYMENT_MANUAL_CONTACT || "https://wa.me/2290197961067").trim();
+  return /^https:\/\//i.test(url) ? url : "";
+}
+
 function createManualProvider(env) {
-  const contact = String(env.PAYMENT_MANUAL_CONTACT || "https://wa.me/2290197961067").trim();
+  const contact = resolveSupportUrl(env);
   return {
     name: "manual",
     mode: "manual",

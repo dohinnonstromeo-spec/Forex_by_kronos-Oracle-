@@ -3,13 +3,6 @@
   const newsHost = document.querySelector("[data-home-news]");
   const clock = document.querySelector("[data-news-clock]");
 
-  const fallbackNews = [
-    { title: "DOLLAR STABLE AVANT DONNÉES MACRO US", asset: "USD", impact: "HIGH" },
-    { title: "GOLD SURVEILLE UNE ZONE DE RÉSISTANCE", asset: "XAU", impact: "MED" },
-    { title: "EURO ATTEND CATALYSEUR BCE CETTE SEMAINE", asset: "EUR", impact: "MED" },
-    { title: "BITCOIN RESTE SENSIBLE AU SENTIMENT RISQUE", asset: "BTC", impact: "LOW" },
-  ];
-
   boot();
 
   function boot() {
@@ -89,9 +82,14 @@
   async function refreshNews() {
     if (!newsHost) return;
     const data = await getJson("/api/news?symbol=EURUSD", 9000);
-    const rows = Array.isArray(data?.news) && data.news.length
-      ? data.news.slice(0, 6).map(normalizeNews)
-      : fallbackNews.map((item) => ({ ...item, time: nowShort() }));
+    if (!Array.isArray(data?.news) || !data.news.length) {
+      // Aucun faux titre : on dit simplement que le flux est indisponible.
+      const empty = document.createElement("li");
+      empty.textContent = "Actualités momentanément indisponibles.";
+      newsHost.replaceChildren(empty);
+      return;
+    }
+    const rows = data.news.slice(0, 6).map(normalizeNews);
     newsHost.innerHTML = rows.map((item) => `
       <li>
         <span>${escapeHtml(item.time)}</span>

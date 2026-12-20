@@ -14,7 +14,7 @@
 //      d'une licence MT5 en brouillon que l'admin complète (comptes + expiration).
 
 import { randomBytes } from "node:crypto";
-import { resolvePaymentProvider } from "./payment-providers.mjs";
+import { resolvePaymentProvider, resolveSupportUrl } from "./payment-providers.mjs";
 import { validateLicenceInput, buildLicenceConfig, licenceConfigFilename } from "./licences.mjs";
 
 const PRODUCT_DEFINITIONS = {
@@ -22,8 +22,8 @@ const PRODUCT_DEFINITIONS = {
     id: "premium_monthly",
     kind: "premium",
     label: "Oracle Forex Premium (30 jours)",
-    amount: 9.99,
-    currency: "EUR",
+    amount: 6550, // ≈ 9,99 € (1 € = 655,957 FCFA)
+    currency: "XOF",
     days: 30,
   },
   smc_license: {
@@ -286,7 +286,12 @@ export function createPaymentRoutes(deps) {
     if (seedPromise) return seedPromise;
     seedPromise = (async () => {
       const count = await sqlGet("SELECT COUNT(*) AS n FROM catalog_products");
-      if (Number(count?.n || 0) > 0) return;
+      if (Number(count?.n || 0) > 0) {
+        // Ancien tarif par défaut jamais modifié (9,99 EUR) : converti en FCFA, seule devise acceptée
+        // par le paiement iKeePay. Un prix déjà changé dans l'admin n'est pas touché.
+        await sqlRun("UPDATE catalog_products SET amount = ?, currency = 'XOF', updated_at = ? WHERE id = 'premium_monthly' AND currency = 'EUR' AND amount = 9.99", [6550, nowIso()]);
+        return;
+      }
       const stamp = nowIso();
       const legacy = resolveProducts(deps.env);
       for (const [index, item] of Object.values(legacy).entries()) {
@@ -1213,6 +1218,7 @@ export function createPaymentRoutes(deps) {
         provider: provider.name,
         mode: provider.mode,
         configured: provider.isConfigured(),
+        supportUrl: resolveSupportUrl(deps.env),
         products: (await getCatalogProducts()).map(({ id, label, amount, currency, active }) => ({ id, label, amount, currency, active })),
       });
       return true;

@@ -17,12 +17,24 @@
   let catalog = new Map();
   let selectedPromoCode = "";
   let trackingRef = "";
+  let supportUrl = "";
   let trackingTimer = null;
   let trackingLoading = false;
 
+  // Parité fixe du franc CFA (BCEAO) : 1 € = 655,957 FCFA. Le prix principal s'affiche toujours
+  // en FCFA ; l'équivalent en euros n'est donné qu'à titre indicatif, entre parenthèses.
+  const XOF_PER_EUR = 655.957;
+  const nfXof = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 0 });
+  const nfEur = new Intl.NumberFormat("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
   function formatMoney(amount, currency) {
-    try { return new Intl.NumberFormat("fr-FR", { style: "currency", currency, maximumFractionDigits: currency === "XOF" || currency === "JPY" ? 0 : 2 }).format(Number(amount)); }
-    catch { return `${new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 2 }).format(Number(amount) || 0)} ${currency || ""}`; }
+    const value = Number(amount);
+    if (!Number.isFinite(value)) return "—";
+    const code = String(currency || "XOF").toUpperCase();
+    if (code === "XOF") return `${nfXof.format(value)} FCFA (≈ ${nfEur.format(value / XOF_PER_EUR)} €)`;
+    if (code === "EUR") return `${nfXof.format(Math.round((value * XOF_PER_EUR) / 5) * 5)} FCFA (≈ ${nfEur.format(value)} €)`;
+    try { return new Intl.NumberFormat("fr-FR", { style: "currency", currency: code }).format(value); }
+    catch { return `${nfEur.format(value)} ${code}`; }
   }
 
   // Prix de vente + prix barré (ancien prix, saisi dans l'admin ou prix avant promo) + badge « -x % ».
@@ -246,6 +258,7 @@
       requestJson("/api/catalog"),
     ]);
     const config = configResult.data;
+    if (typeof config.supportUrl === "string" && /^https:\/\//i.test(config.supportUrl)) supportUrl = config.supportUrl;
     const catalogData = catalogResult.data;
     if (!catalogResult.status || !Array.isArray(catalogData.products)) {
       document.querySelectorAll("[data-checkout-price], [data-catalog-price]").forEach((node) => { node.textContent = "Tarif indisponible"; });
@@ -360,7 +373,8 @@
       actions.append(verify);
       const whatsApp = document.createElement("a");
       whatsApp.className = "payment-method-button";
-      whatsApp.href = `https://wa.me/2290197961067?text=${encodeURIComponent(`Bonjour, je souhaite vérifier le paiement de la commande ${data.ref}.`)}`;
+      whatsApp.hidden = !supportUrl;
+      whatsApp.href = supportUrl ? `${supportUrl}${supportUrl.includes("?") ? "&" : "?"}text=${encodeURIComponent(`Bonjour, je souhaite vérifier le paiement de la commande ${data.ref}.`)}` : "#";
       whatsApp.target = "_blank";
       whatsApp.rel = "noopener noreferrer";
       whatsApp.textContent = "Contacter WhatsApp avec la référence";

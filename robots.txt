@@ -4,6 +4,8 @@ Disallow: /api/
 Disallow: /dashboard
 Disallow: /admin-contenu
 Disallow: /admin-health
+Disallow: /admin-licences
+Disallow: /command-center
 Disallow: /premium-admin
 Disallow: /login.html
 Disallow: /signup.html
