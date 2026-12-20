@@ -1,0 +1,263 @@
+/* ============================================================
+   VICEINTE NEXUS — PATCH 01
+   Homepage visual upgrade: navigation + hero + chart frame
+   Built against the supplied Forex_by_kronos-Oracle source.
+   CSS-only: no API, DOM hooks, trading logic or backend changes.
+   Load AFTER seasonal-hero.css in index.html.
+   ============================================================ */
+
+:root {
+  --nexus-bg: #080b12;
+  --nexus-bg-deep: #060910;
+  --nexus-surface: #101725;
+  --nexus-surface-raised: #151f30;
+  --nexus-border: rgba(190, 205, 230, .13);
+  --nexus-border-strong: rgba(214, 173, 98, .34);
+  --nexus-gold: #d6ad62;
+  --nexus-gold-light: #f1d69b;
+  --nexus-text: #f7f8fc;
+  --nexus-muted: #9aa8bc;
+  --nexus-green: #35d49a;
+  --nexus-shadow: 0 30px 90px rgba(0, 0, 0, .42);
+}
+
+/* Page atmosphere */
+.home-shell {
+  color: var(--nexus-text);
+  background:
+    radial-gradient(ellipse at 50% -18%, rgba(44, 61, 91, .24), transparent 54%),
+    var(--nexus-bg-deep);
+}
+
+.home-shell main { overflow: clip; }
+.home-shell ::selection { color: #10131a; background: var(--nexus-gold-light); }
+
+/* Navigation — retains all existing links and mobile-menu behavior */
+.home-header {
+  background: rgba(7, 10, 18, .78);
+  border-bottom-color: rgba(190, 205, 230, .10);
+  backdrop-filter: blur(22px) saturate(155%);
+  -webkit-backdrop-filter: blur(22px) saturate(155%);
+}
+.home-header.vx-scrolled {
+  background: rgba(7, 10, 18, .96);
+  border-bottom-color: rgba(214, 173, 98, .17);
+  box-shadow: 0 12px 42px rgba(0, 0, 0, .34);
+}
+.home-nav {
+  min-height: 76px;
+  max-width: 1480px;
+  padding-inline: clamp(18px, 4vw, 56px);
+}
+.vx-brand { gap: 12px; }
+.vx-mark {
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  box-shadow: 0 0 0 1px rgba(255,255,255,.25) inset,
+              0 8px 28px rgba(214,173,98,.24);
+}
+.vx-word b { font-size: 1.08rem; letter-spacing: .15em; }
+.vx-word small { font-size: .56rem; letter-spacing: .23em; }
+.home-links { gap: 4px; }
+.home-links a {
+  border-radius: 9px;
+  transition: color .22s ease, background .22s ease, transform .22s ease;
+}
+.home-links a:hover { background: rgba(255,255,255,.055); }
+.home-links a[data-nav-signup] {
+  box-shadow: 0 7px 24px rgba(214,173,98,.20),
+              0 1px 0 rgba(255,255,255,.30) inset;
+}
+.home-links a[data-nav-signup]:hover { transform: translateY(-2px); }
+
+/* Hero — richer lighting and stronger editorial hierarchy */
+.home-hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding-top: clamp(112px, 11vw, 154px);
+  padding-bottom: clamp(76px, 9vw, 116px);
+  background:
+    radial-gradient(ellipse at 82% 34%, rgba(62, 82, 119, .20), transparent 43%),
+    linear-gradient(180deg, #0a101d 0%, #080b12 76%, #080b12 100%);
+}
+.home-hero::before {
+  inset: -20% -12% auto 38%;
+  height: 92%;
+  background: radial-gradient(closest-side,
+    rgba(214,173,98,.17), rgba(214,173,98,.035) 48%, transparent 74%);
+}
+.home-hero::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  inset: auto 0 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(214,173,98,.26), transparent);
+}
+.home-hero-bg .home-grid-lines {
+  opacity: .26;
+  background-size: 68px 68px;
+  mask-image: linear-gradient(180deg, #000 0%, rgba(0,0,0,.55) 56%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, rgba(0,0,0,.55) 56%, transparent 100%);
+}
+.home-hero-grid {
+  max-width: 1360px;
+  grid-template-columns: minmax(0, .96fr) minmax(0, 1.04fr);
+  gap: clamp(38px, 5.2vw, 82px);
+}
+.home-hero-copy { position: relative; z-index: 2; }
+.home-status-pill {
+  padding: 9px 15px 9px 13px;
+  margin-bottom: 27px;
+  border-color: rgba(214,173,98,.30);
+  background: rgba(214,173,98,.065);
+  color: #e7d7b9;
+  box-shadow: 0 5px 24px rgba(0,0,0,.12);
+  backdrop-filter: blur(12px);
+}
+.home-live-dot {
+  box-shadow: 0 0 0 4px rgba(53,212,154,.10), 0 0 14px rgba(53,212,154,.52);
+}
+.home-hero h1 {
+  max-width: 13ch;
+  font-size: clamp(3.25rem, 5.25vw, 5.45rem);
+  line-height: .99;
+  letter-spacing: -.058em;
+  font-weight: 760;
+}
+.home-hero h1 span {
+  margin-top: .17em;
+  background: linear-gradient(105deg, #f5e6c8 0%, #dfbb79 48%, #b98743 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.home-hero-copy > p:not(.vx-hero-note) {
+  max-width: 49ch;
+  margin-top: 25px;
+  color: #aab6c9;
+  font-size: clamp(1rem, .96rem + .28vw, 1.14rem);
+  line-height: 1.78;
+}
+.home-actions { gap: 13px; margin-top: 34px; }
+.home-button {
+  min-height: 56px;
+  padding-inline: 27px;
+  border-radius: 10px;
+  font-size: .94rem;
+  font-weight: 750;
+  transition: transform .25s ease, box-shadow .25s ease, background .25s ease;
+}
+.home-button.primary {
+  background: linear-gradient(135deg, #f1d69b 0%, #d0a45a 100%);
+  box-shadow: 0 10px 30px rgba(214,173,98,.18),
+              0 1px 0 rgba(255,255,255,.36) inset;
+}
+.home-button.primary:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 16px 38px rgba(214,173,98,.27);
+}
+.home-button.secondary {
+  border-color: rgba(190,205,230,.22);
+  background: rgba(255,255,255,.035);
+}
+.home-button.secondary:hover {
+  border-color: rgba(214,173,98,.48);
+  background: rgba(214,173,98,.075);
+  transform: translateY(-2px);
+}
+.hp-trust { gap: 12px 19px; margin-top: 26px; }
+.hp-trust li { color: #a5b1c4; font-size: .78rem; line-height: 1.5; }
+.hp-trust [data-icon] { color: var(--nexus-green); }
+.vx-hero-note { margin-top: 22px; color: #8795aa; }
+.vx-hero-note a { color: var(--nexus-gold-light); }
+
+/* SMC illustration frame — SVG itself remains generated by existing JS */
+.vx-hero-chart { min-width: 0; }
+.vx-chart-frame {
+  padding: 13px;
+  border-radius: 20px;
+  border-color: rgba(190,205,230,.17);
+  background:
+    linear-gradient(145deg, rgba(25,37,57,.92), rgba(8,13,23,.97) 58%),
+    #0b1220;
+  box-shadow: var(--nexus-shadow),
+              0 0 0 1px rgba(255,255,255,.025) inset,
+              0 0 78px rgba(214,173,98,.075);
+  transition: border-color .3s ease, box-shadow .3s ease, transform .3s ease;
+}
+.vx-chart-frame::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(135deg, rgba(255,255,255,.065), transparent 25%, transparent 75%, rgba(214,173,98,.045));
+}
+.vx-hero-chart:hover .vx-chart-frame {
+  border-color: rgba(214,173,98,.34);
+  box-shadow: 0 38px 100px rgba(0,0,0,.50), 0 0 86px rgba(214,173,98,.105);
+  transform: translateY(-2px);
+}
+.vx-chart-svg { position: relative; z-index: 1; }
+.vx-hero-chart figcaption {
+  margin-top: 15px;
+  color: #8996aa;
+  font-size: .75rem;
+  line-height: 1.55;
+}
+
+/* Section typography inherits the same visual language */
+.home-section-head > p,
+.hp-kicker,
+.hp-center > p:first-child {
+  color: var(--nexus-gold-light);
+  letter-spacing: .16em;
+}
+.home-section-head h2,
+.hp-honest h2 {
+  letter-spacing: -.045em;
+}
+
+/* Keyboard accessibility and reduced motion */
+.home-shell a:focus-visible,
+.home-shell button:focus-visible {
+  outline: 2px solid var(--nexus-gold-light);
+  outline-offset: 4px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-header, .home-links a, .home-button, .vx-chart-frame { transition: none !important; }
+  .home-button:hover, .home-links a:hover, .vx-hero-chart:hover .vx-chart-frame { transform: none !important; }
+}
+
+/* Tablet */
+@media (max-width: 1000px) {
+  .home-hero-grid { grid-template-columns: 1fr; gap: 42px; }
+  .home-hero-copy { max-width: 780px; }
+  .home-hero h1 { max-width: 14ch; font-size: clamp(3.25rem, 8vw, 5rem); }
+  .vx-hero-chart { width: min(100%, 850px); margin-inline: auto; }
+}
+
+/* Mobile */
+@media (max-width: 720px) {
+  .home-nav { min-height: 68px; padding-inline: 17px; }
+  .home-hero { padding: 104px 18px 62px; }
+  .home-hero-grid { gap: 32px; }
+  .home-status-pill { font-size: .72rem; margin-bottom: 22px; }
+  .home-hero h1 { max-width: 12ch; font-size: clamp(2.65rem, 10.7vw, 4rem); line-height: 1.02; }
+  .home-hero-copy > p:not(.vx-hero-note) { font-size: .98rem; line-height: 1.72; }
+  .home-actions { display: grid; grid-template-columns: 1fr; gap: 11px; }
+  .home-button { width: 100%; min-height: 54px; }
+  .hp-trust { display: grid; gap: 11px; }
+  .vx-chart-frame { padding: 7px; border-radius: 14px; }
+  .vx-hero-chart figcaption { font-size: .69rem; }
+}
+
+@media (max-width: 380px) {
+  .home-hero { padding-inline: 15px; }
+  .home-hero h1 { font-size: 2.48rem; }
+  .home-status-pill { padding-inline: 10px; font-size: .67rem; }
+}

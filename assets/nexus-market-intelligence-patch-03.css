@@ -1,0 +1,276 @@
+/* VICEINTE NEXUS — PATCH 03
+   Additive presentation layer for the existing market/chart/news modules.
+   No data, API, refresh, or trading behavior is changed. */
+
+/* Market intelligence section rhythm */
+.home-section.vx-live,
+.home-section.home-pulse,
+.home-section.home-news {
+  position: relative;
+  isolation: isolate;
+}
+
+.home-section.vx-live::before,
+.home-section.home-pulse::before,
+.home-section.home-news::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 12% -8vw auto;
+  height: 72%;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 30%, rgba(27, 105, 133, .12), transparent 68%);
+}
+
+.home-section.vx-live .home-section-head small {
+  display: block;
+  max-width: 680px;
+  margin-top: 14px;
+  color: var(--muted-foreground);
+  font-size: .9rem;
+  line-height: 1.65;
+}
+
+/* TradingView frame */
+.home-chart-stage {
+  max-width: 1180px;
+  margin-inline: auto;
+  padding: 1px;
+  border: 1px solid rgba(104, 177, 198, .2);
+  border-radius: 22px;
+  background: linear-gradient(135deg, rgba(44, 170, 191, .16), rgba(195, 145, 47, .08) 48%, rgba(255,255,255,.025));
+  box-shadow: 0 28px 90px rgba(0, 0, 0, .34), 0 0 46px rgba(20, 160, 190, .07);
+}
+
+.home-chart-panel {
+  border: 0;
+  border-radius: 21px;
+  background: linear-gradient(180deg, rgba(10, 17, 31, .98), rgba(5, 8, 18, .98));
+}
+
+.home-chart-head {
+  min-height: 58px;
+  align-items: center;
+  padding: 15px 20px;
+  letter-spacing: .1em;
+}
+
+.home-chart-head span { color: rgba(224, 237, 245, .82); }
+.home-chart-head strong {
+  padding: 7px 10px;
+  border: 1px solid rgba(195, 145, 47, .25);
+  border-radius: 8px;
+  background: rgba(195, 145, 47, .07);
+  color: var(--amber-neon);
+  white-space: nowrap;
+}
+
+.home-chart-body.home-tv-chart {
+  height: clamp(360px, 48vw, 560px);
+  background: #070c16;
+}
+
+.home-chart-foot {
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 12px 20px;
+  border-top: 1px solid rgba(255,255,255,.07);
+  background: rgba(255,255,255,.018);
+  font-size: .64rem;
+  letter-spacing: .07em;
+}
+.home-chart-foot span { color: rgba(165, 181, 198, .78); }
+.home-chart-foot span:first-child { color: rgba(107, 202, 213, .9); }
+
+/* Market pulse — cards are populated by home-market-effects.js */
+.home-section.home-pulse { padding-top: 64px; }
+.home-spark-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+.home-spark-card {
+  position: relative;
+  min-width: 0;
+  padding: 20px;
+  border-color: rgba(124, 164, 190, .17);
+  border-radius: 17px;
+  background: linear-gradient(155deg, rgba(17, 28, 46, .92), rgba(7, 12, 24, .94) 72%);
+  box-shadow: 0 18px 48px rgba(0,0,0,.2), inset 0 1px 0 rgba(255,255,255,.035);
+  transition: transform .22s ease, border-color .22s ease, box-shadow .22s ease;
+}
+.home-spark-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 18px auto;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(92, 196, 210, .35), transparent);
+}
+.home-spark-card:hover {
+  transform: translateY(-4px);
+  border-color: rgba(92, 196, 210, .34);
+  box-shadow: 0 24px 54px rgba(0,0,0,.28), 0 0 28px rgba(30, 163, 183, .07);
+}
+.home-spark-pair {
+  color: rgba(225, 237, 245, .9);
+  font-size: .83rem;
+  letter-spacing: .08em;
+}
+.home-spark-price {
+  margin-top: 9px;
+  color: #f4f7fb;
+  font-size: clamp(1.15rem, 1.7vw, 1.55rem);
+  letter-spacing: -.045em;
+  overflow-wrap: anywhere;
+}
+.home-spark-change {
+  align-self: start;
+  padding: 6px 9px;
+  font-size: .66rem;
+  letter-spacing: .02em;
+  white-space: nowrap;
+}
+.home-spark-chart {
+  height: 78px;
+  margin-top: 18px;
+  overflow: visible;
+}
+.home-spark-line { stroke-width: 2.4; }
+.home-spark-area { opacity: .11; }
+.home-spark-bottom {
+  margin-top: 12px;
+  padding-top: 11px;
+  border-top: 1px solid rgba(255,255,255,.065);
+  color: rgba(157, 174, 193, .72);
+  font: 600 .63rem var(--font-mono);
+  letter-spacing: .055em;
+  text-transform: uppercase;
+}
+.home-spark-bottom span:last-child {
+  color: rgba(107, 202, 213, .9);
+  text-align: right;
+}
+
+/* Market news table */
+.home-section.home-news { padding-top: 54px; }
+.home-news-panel {
+  max-width: 1180px;
+  margin-inline: auto;
+  overflow: hidden;
+  border-color: rgba(124, 164, 190, .17);
+  border-radius: 18px;
+  background: linear-gradient(160deg, rgba(13, 22, 38, .96), rgba(6, 11, 22, .98));
+  box-shadow: 0 24px 70px rgba(0,0,0,.24);
+}
+.home-news-head {
+  grid-template-columns: 1fr auto;
+  min-height: 58px;
+  padding: 15px 20px;
+  border-bottom: 1px solid rgba(255,255,255,.075);
+  background: rgba(255,255,255,.025);
+}
+.home-news-head span {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: rgba(220, 235, 243, .85);
+  font: 700 .7rem var(--font-mono);
+  letter-spacing: .09em;
+  text-transform: uppercase;
+}
+.home-news-head span i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--neon-green);
+  box-shadow: 0 0 12px rgba(0,255,136,.65);
+}
+.home-news-head strong {
+  color: var(--amber-neon);
+  font: 700 .75rem var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.home-news-table-head,
+.home-news-list li {
+  grid-template-columns: 86px minmax(0, 1fr) 74px 72px;
+  padding: 13px 20px;
+}
+.home-news-table-head {
+  color: rgba(146, 166, 186, .7);
+  background: rgba(0,0,0,.16);
+  font: 700 .62rem var(--font-mono);
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+.home-news-list { margin: 0; padding: 0; list-style: none; }
+.home-news-list li {
+  min-width: 0;
+  border-top: 1px solid rgba(255,255,255,.055);
+  color: rgba(168, 185, 202, .78);
+  font: 600 .72rem var(--font-mono);
+  transition: background .18s ease;
+}
+.home-news-list li:hover { background: rgba(72, 145, 168, .055); }
+.home-news-list li strong {
+  min-width: 0;
+  color: rgba(232, 240, 247, .92);
+  font: 650 .78rem var(--font-sans, inherit);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.home-news-list li em {
+  justify-self: start;
+  padding: 4px 7px;
+  border: 1px solid rgba(104, 177, 198, .17);
+  border-radius: 6px;
+  color: rgba(119, 202, 214, .9);
+  font-style: normal;
+  font-size: .65rem;
+}
+.home-news-list li b {
+  justify-self: start;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: rgba(255,255,255,.055);
+  color: rgba(177, 193, 208, .8);
+  font-size: .61rem;
+  letter-spacing: .06em;
+}
+.home-news-list li b:where(:not(:empty)) { white-space: nowrap; }
+.home-news-list li b:first-letter { color: inherit; }
+.home-news-list li:has(b) b { border: 1px solid rgba(255,255,255,.07); }
+.home-news-list li b { }
+
+@media (max-width: 900px) {
+  .home-spark-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .home-chart-panel { transform: none; }
+}
+
+@media (max-width: 600px) {
+  .home-chart-stage { border-radius: 15px; }
+  .home-chart-panel { border-radius: 14px; }
+  .home-chart-head { align-items: flex-start; flex-direction: column; gap: 9px; padding: 14px; }
+  .home-chart-head strong { font-size: .62rem; }
+  .home-chart-body.home-tv-chart { height: 390px; }
+  .home-chart-foot { gap: 7px 14px; padding: 11px 14px; font-size: .57rem; }
+  .home-spark-grid { grid-template-columns: 1fr; gap: 11px; }
+  .home-spark-card { padding: 17px; }
+  .home-spark-chart { height: 66px; }
+  .home-news-head { padding: 13px 14px; }
+  .home-news-table-head { display: none; }
+  .home-news-list li {
+    grid-template-columns: 1fr auto;
+    gap: 8px 12px;
+    padding: 13px 14px;
+  }
+  .home-news-list li span { grid-column: 1; grid-row: 1; }
+  .home-news-list li strong { grid-column: 1 / -1; grid-row: 2; font-size: .76rem; }
+  .home-news-list li em { grid-column: 2; grid-row: 1; justify-self: end; }
+  .home-news-list li b { grid-column: 2; grid-row: 3; justify-self: end; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-spark-card,
+  .home-news-list li { transition: none; }
+  .home-spark-card:hover { transform: none; }
+  .home-spark-line { animation: none; stroke-dashoffset: 0; }
+}

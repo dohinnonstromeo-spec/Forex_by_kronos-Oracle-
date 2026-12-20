@@ -1,0 +1,105 @@
+/* VICEINTE NEXUS — PATCH 07
+   Finition transversale additive : états interactifs, accessibilité,
+   cohérence des surfaces et responsive. Aucun comportement métier modifié. */
+
+:root {
+  --nexus-glass: rgba(14, 20, 36, .78);
+  --nexus-glass-strong: rgba(18, 26, 44, .94);
+  --nexus-stroke: rgba(190, 215, 255, .14);
+  --nexus-stroke-hover: rgba(255, 184, 77, .38);
+  --nexus-shadow-soft: 0 14px 42px rgba(0, 0, 0, .22);
+  --nexus-shadow-hover: 0 18px 48px rgba(0, 0, 0, .30);
+  --nexus-focus: var(--amber-neon, #f5b942);
+}
+
+html { scroll-behavior: smooth; }
+body { min-width: 320px; }
+::selection { color: #111827; background: rgba(255, 190, 82, .82); }
+
+/* Contrôles : retours visuels homogènes sans toucher à leurs événements. */
+button, .btn, [role="button"], .payment-method-button {
+  -webkit-tap-highlight-color: transparent;
+  transition: transform .18s ease, box-shadow .22s ease, border-color .22s ease,
+    background-color .22s ease, color .22s ease, opacity .22s ease;
+}
+button:not(:disabled):active,
+.btn:not(:disabled):active,
+[role="button"]:active,
+.payment-method-button:not(:disabled):active { transform: translateY(1px) scale(.99); }
+button:disabled, .btn:disabled, [aria-disabled="true"] { cursor: not-allowed; }
+
+a { -webkit-tap-highlight-color: transparent; }
+a:not([class]):hover { color: var(--amber-neon, #f5b942); }
+
+/* Champs et panneaux de saisie. */
+input:not([type="checkbox"]):not([type="radio"]),
+select, textarea {
+  max-width: 100%;
+  transition: border-color .2s ease, box-shadow .2s ease, background-color .2s ease;
+}
+input:not([type="checkbox"]):not([type="radio"]):focus,
+select:focus, textarea:focus {
+  border-color: var(--nexus-focus) !important;
+  box-shadow: 0 0 0 3px rgba(245, 185, 66, .12);
+  outline: none;
+}
+
+/* Surfaces fréquemment réutilisées : élévation discrète et bordure cohérente. */
+.card, .glass-card, .panel, .stat-card, .metric-card,
+.oracle-card, .feature-card, .home-spark-card,
+.home-news-panel, .vx-chart-frame {
+  border-color: var(--nexus-stroke);
+}
+.card, .glass-card, .panel, .stat-card, .metric-card,
+.oracle-card, .feature-card, .home-spark-card {
+  box-shadow: var(--nexus-shadow-soft);
+}
+@media (hover: hover) and (pointer: fine) {
+  .card:hover, .glass-card:hover, .panel:hover, .stat-card:hover,
+  .metric-card:hover, .oracle-card:hover, .feature-card:hover,
+  .home-spark-card:hover {
+    border-color: var(--nexus-stroke-hover);
+    box-shadow: var(--nexus-shadow-hover);
+  }
+}
+
+/* Lisibilité des tableaux et longues valeurs financières. */
+table { max-width: 100%; }
+th, td { overflow-wrap: anywhere; }
+pre, code { overflow-wrap: anywhere; }
+img, svg, video, canvas, iframe { max-width: 100%; }
+
+/* Etats natifs masqués : ne jamais forcer l'affichage d'un composant applicatif. */
+[hidden] { display: none !important; }
+
+/* Scrollbars sobres sur les navigateurs compatibles. */
+* { scrollbar-width: thin; scrollbar-color: rgba(245, 185, 66, .38) rgba(255, 255, 255, .045); }
+*::-webkit-scrollbar { width: 9px; height: 9px; }
+*::-webkit-scrollbar-track { background: rgba(255, 255, 255, .035); }
+*::-webkit-scrollbar-thumb {
+  background: rgba(245, 185, 66, .34);
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover { background-color: rgba(245, 185, 66, .58); }
+
+/* Petits écrans : empêcher les composants larges de provoquer un débordement. */
+@media (max-width: 768px) {
+  body { overflow-x: hidden; }
+  table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  pre { max-width: 100%; overflow-x: auto; }
+  .card, .glass-card, .panel, .stat-card, .metric-card,
+  .oracle-card, .feature-card { min-width: 0; }
+}
+
+/* Respect des préférences système et des utilisateurs sensibles au mouvement. */
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto !important; }
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

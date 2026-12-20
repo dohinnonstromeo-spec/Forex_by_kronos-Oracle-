@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { PAGES, buildPage, render, replaceRegion, syncAll } from "./sync-chrome.mjs";
 
 const root = new URL("../", import.meta.url);
@@ -232,6 +232,26 @@ test("Command Center : catalogue et historique de paiement affichent XOF et snap
   assert.match(admin, /paymentAmountUsd/);
   assert.match(admin, /montant USD historique non enregistré/);
   assert.match(business, /orderMoney\(o\)/);
+});
+
+test("NEXUS : les sept couches CSS existent, sont chargées une fois et restent limitées aux pages prévues", async () => {
+  const pages = ["index.html", "indicateur-smc.html", "dashboard.html", "404.html", "analyse.html", "forgot-password.html", "login.html", "signup.html", "reset-password.html", "paiement.html", "legal.html", "admin-contenu.html", "admin-health.html", "admin-licences.html", "premium-admin.html"];
+  const linksByPage = new Map();
+  for (const file of pages) {
+    const html = await read(file);
+    const links = [...html.matchAll(/<link[^>]+href="([^"]+\.css)"[^>]*>/g)].map((match) => match[1]);
+    linksByPage.set(file, links);
+    const nexus = links.filter((href) => href.includes("nexus-"));
+    assert.equal(new Set(nexus).size, nexus.length, `${file} contient un lien NEXUS en double`);
+    for (const href of nexus) await stat(new URL(href.slice(1), root));
+  }
+  const positions = (file) => linksByPage.get(file).filter((href) => href.includes("nexus-"));
+  assert.deepEqual(positions("index.html"), ["/assets/nexus-home-patch-01.css", "/assets/nexus-features-oracle-patch-02.css", "/assets/nexus-market-intelligence-patch-03.css", "/assets/nexus-polish-patch-07.css"]);
+  assert.deepEqual(positions("indicateur-smc.html"), ["/assets/nexus-smc-patch-04.css", "/assets/nexus-polish-patch-07.css"]);
+  assert.deepEqual(positions("dashboard.html"), ["/assets/nexus-dashboard-patch-05.css", "/assets/nexus-robot-control-patch-06.css", "/assets/nexus-polish-patch-07.css"]);
+  for (const file of pages.filter((name) => !["index.html", "indicateur-smc.html", "dashboard.html"].includes(name))) {
+    assert.deepEqual(positions(file), ["/assets/nexus-polish-patch-07.css"], `${file} ne doit charger que les finitions globales`);
+  }
 });
 
 test("campagnes : design public limité aux deux pages prévues et module admin chargé", async () => {

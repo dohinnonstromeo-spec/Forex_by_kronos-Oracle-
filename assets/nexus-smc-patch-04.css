@@ -1,0 +1,89 @@
+/* VICEINTE NEXUS — PATCH 04
+   Advanced SMC Suite presentation layer.
+   Add after seasonal-hero.css on indicateur-smc.html.
+   CSS-only: does not alter MT5 indicator logic, checkout, licences or scripts. */
+
+:root {
+  --nexus-smc-bg: #090e19;
+  --nexus-smc-panel: rgba(16, 25, 42, .78);
+  --nexus-smc-line: rgba(151, 174, 211, .17);
+  --nexus-smc-muted: #9aa9bd;
+  --nexus-smc-orange: #ff6a24;
+  --nexus-smc-cyan: #54c8df;
+  --nexus-smc-green: #45d6a0;
+}
+
+.smc-main { max-width: 1180px; padding: clamp(1.25rem, 3vw, 2.5rem) clamp(1rem, 2.5vw, 1.75rem) 5rem; }
+.smc-hero {
+  position: relative; isolation: isolate; overflow: hidden;
+  padding: clamp(2.8rem, 7vw, 5.6rem) clamp(1rem, 4vw, 3rem) clamp(2rem, 5vw, 3.5rem);
+  border: 1px solid var(--nexus-smc-line); border-radius: 28px;
+  background: radial-gradient(ellipse at 50% 0%, rgba(255,106,36,.16), transparent 48%),
+              radial-gradient(ellipse at 90% 85%, rgba(54,139,190,.12), transparent 42%),
+              linear-gradient(145deg, rgba(18,29,48,.96), rgba(7,12,23,.98));
+  box-shadow: 0 28px 90px rgba(0,0,0,.28), inset 0 1px rgba(255,255,255,.045);
+}
+.smc-hero::before, .smc-hero::after { content:""; position:absolute; z-index:-1; pointer-events:none; }
+.smc-hero::before { inset:0; opacity:.24; background-image:linear-gradient(rgba(153,177,211,.10) 1px,transparent 1px),linear-gradient(90deg,rgba(153,177,211,.10) 1px,transparent 1px); background-size:42px 42px; mask-image:linear-gradient(to bottom,black,transparent 85%); }
+.smc-hero::after { width:340px; height:340px; right:-170px; top:-210px; border:1px solid rgba(255,106,36,.3); border-radius:50%; box-shadow:0 0 0 35px rgba(255,106,36,.025),0 0 0 70px rgba(255,106,36,.02); }
+.smc-hero .analysis-kicker { color:var(--nexus-smc-orange); font-size:.72rem; font-weight:800; letter-spacing:.17em; text-transform:uppercase; }
+.smc-hero .analysis-title { max-width:900px; margin:.75rem auto 1rem; font-size:clamp(2.35rem,6vw,4.7rem); line-height:.99; letter-spacing:-.055em; text-wrap:balance; }
+.smc-hero .analysis-subtitle { max-width:790px; margin:0 auto; color:#bdc9d9; font-size:clamp(1rem,1.7vw,1.13rem); line-height:1.8; }
+.smc-badges { gap:.55rem; margin:1.5rem 0 1.7rem; }
+.smc-badges li { border-color:rgba(155,181,220,.2); background:rgba(7,13,24,.55); color:#d5dfec; padding:.42rem .85rem; font-size:.78rem; letter-spacing:.015em; opacity:1; backdrop-filter:blur(10px); }
+.smc-hero > p:last-child { margin:0; }
+.smc-hero .payment-method-button { min-height:48px; padding:.85rem 1.5rem; border:0; border-radius:12px; background:linear-gradient(135deg,#ff8a42,var(--nexus-smc-orange)); color:#1a0d07; font-weight:850; box-shadow:0 12px 32px rgba(255,106,36,.22); transition:transform .2s ease,filter .2s ease,box-shadow .2s ease; }
+.smc-hero .payment-method-button:not(:disabled):hover { transform:translateY(-2px); filter:brightness(1.08); box-shadow:0 16px 38px rgba(255,106,36,.3); }
+.smc-hero .payment-method-button:disabled { opacity:.62; }
+
+.smc-section { margin-top:clamp(3.5rem,7vw,5.5rem); }
+.smc-section > .analysis-kicker { color:var(--nexus-smc-orange); font-size:.7rem; font-weight:850; letter-spacing:.16em; text-transform:uppercase; }
+.smc-section > .analysis-title { margin-top:.35rem; font-size:clamp(1.75rem,3.8vw,2.65rem); line-height:1.08; letter-spacing:-.04em; text-wrap:balance; }
+.smc-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)); gap:1rem; margin-top:1.65rem; }
+.smc-card { position:relative; overflow:hidden; border:1px solid var(--nexus-smc-line); border-radius:19px; padding:1rem; background:linear-gradient(155deg,rgba(20,31,50,.88),rgba(9,15,27,.88)); box-shadow:0 12px 35px rgba(0,0,0,.12); transition:transform .22s ease,border-color .22s ease,box-shadow .22s ease; }
+.smc-grid .smc-card:hover { transform:translateY(-4px); border-color:rgba(255,106,36,.42); box-shadow:0 20px 45px rgba(0,0,0,.22); }
+.smc-card img { aspect-ratio:16/9; object-fit:cover; border:1px solid rgba(159,184,221,.12); background:#0a1220; }
+.smc-card h3 { margin:1rem 0 .5rem; font-size:1.08rem; line-height:1.3; letter-spacing:-.018em; }
+.smc-card p { color:var(--nexus-smc-muted); font-size:.92rem; line-height:1.7; opacity:1; }
+.smc-shots { gap:1.15rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,390px),1fr)); margin-top:1.65rem; }
+.smc-shots figure { overflow:hidden; padding:.65rem; border:1px solid var(--nexus-smc-line); border-radius:20px; background:var(--nexus-smc-panel); }
+.smc-shots img { aspect-ratio:16/9; object-fit:contain; background:#080d16; }
+.smc-shots figcaption { padding:.65rem .25rem .2rem; color:#c1cede; font-size:.78rem; font-weight:750; letter-spacing:.08em; text-transform:uppercase; }
+.smc-compare { gap:1rem; }
+.smc-compare .smc-card { padding:clamp(1.2rem,3vw,1.8rem); }
+.smc-compare .smc-card:first-child { border-color:rgba(69,214,160,.25); }
+.smc-compare .smc-card:last-child { border-color:rgba(255,255,255,.12); }
+.smc-compare h3 { margin:0 0 .75rem; font-size:1.15rem; }
+.smc-compare ul { color:#bdc9d9; font-size:.93rem; line-height:1.85; }
+.smc-steps { gap:1rem; }
+.smc-steps li { position:relative; border:1px solid var(--nexus-smc-line); border-radius:18px; padding:1.25rem; background:linear-gradient(150deg,rgba(18,29,47,.82),rgba(8,14,25,.85)); }
+.smc-steps li::before { color:var(--nexus-smc-orange); opacity:1; font-family:ui-monospace,monospace; font-size:.82rem; letter-spacing:.1em; }
+.smc-steps li strong { display:block; font-size:1rem; }
+.smc-steps li p { color:var(--nexus-smc-muted); font-size:.9rem; line-height:1.65; margin:.5rem 0 0; }
+.smc-price { overflow:hidden; border:1px solid rgba(255,106,36,.3); border-radius:22px; background:radial-gradient(ellipse at 50% 0%,rgba(255,106,36,.12),transparent 55%),linear-gradient(150deg,rgba(19,30,49,.96),rgba(8,13,23,.98)); box-shadow:0 25px 70px rgba(0,0,0,.25); }
+.smc-price .pricing-card-premium-inner { padding:clamp(1.4rem,4vw,2.2rem); }
+.smc-price strong { font-size:clamp(2rem,5vw,2.8rem); letter-spacing:-.045em; }
+.smc-price .pricing-tagline { color:#b8c6d8; line-height:1.65; }
+.smc-price .pricing-checklist { text-align:left; color:#d3deeb; line-height:1.9; }
+.smc-price .analysis-submit { min-height:48px; border-radius:12px; font-weight:850; }
+.smc-faq details { border-color:var(--nexus-smc-line); border-radius:14px; background:rgba(13,21,35,.66); transition:border-color .2s ease,background .2s ease; }
+.smc-faq details[open] { border-color:rgba(255,106,36,.35); background:rgba(18,29,46,.85); }
+.smc-faq summary { padding:.15rem 0; line-height:1.5; }
+.smc-faq p { color:var(--nexus-smc-muted); line-height:1.75; }
+.smc-disclaimer { max-width:760px; margin-left:auto; margin-right:auto; color:#8e9db2; line-height:1.7; }
+
+@media (max-width:640px) {
+  .smc-main { padding-left:.85rem; padding-right:.85rem; }
+  .smc-hero { border-radius:20px; padding:2.5rem 1rem 2rem; }
+  .smc-hero .analysis-title { font-size:clamp(2.2rem,12vw,3.2rem); }
+  .smc-badges { gap:.4rem; }
+  .smc-badges li { font-size:.72rem; padding:.35rem .65rem; }
+  .smc-grid { grid-template-columns:1fr; }
+  .smc-card { border-radius:16px; }
+  .smc-section { margin-top:3.2rem; }
+  .smc-price { margin-left:0; margin-right:0; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .smc-card,.smc-hero .payment-method-button,.smc-faq details { transition:none; }
+  .smc-grid .smc-card:hover { transform:none; }
+}
