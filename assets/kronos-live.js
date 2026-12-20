@@ -21,7 +21,7 @@
     // The public news feed is already rendered by home-market-effects.js. Do not
     // call the paid /api/news-summary endpoint for every visible row: it added
     // decorative Groq requests and six avoidable quota/database writes per page.
-    await updatePrices();
+    scheduleVisiblePoll(updatePrices, 60000);
     scheduleVisiblePoll(updateCountdowns, 1000);
   }
 
@@ -29,13 +29,21 @@
   // providers. Refresh immediately when the visitor returns so the interface
   // never feels stale after switching back.
   function scheduleVisiblePoll(callback, intervalMs) {
-    const tick = () => {
-      if (document.visibilityState !== "hidden") callback();
+    let timer = null;
+    const stop = () => {
+      if (timer !== null) clearInterval(timer);
+      timer = null;
     };
-    tick();
-    setInterval(tick, intervalMs);
+    const start = () => {
+      if (document.visibilityState === "hidden") return stop();
+      if (timer !== null) return;
+      callback();
+      timer = setInterval(callback, intervalMs);
+    };
+    start();
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState !== "hidden") callback();
+      if (document.visibilityState === "hidden") stop();
+      else start();
     });
   }
 

@@ -504,7 +504,7 @@ check("Case B, BUY: half-target trigger sits midway between entry and tp2 (2.5R 
 check("Case B, SELL: half-target trigger sits midway (tp2 below entry)", halfTargetFromTp2(false, 4400, 4350) === 4375);
 
 console.log("=== distributed scheduler lease: autonomous execution stays single-flight across replicas ===");
-const serverSource = await readFile(new URL("../server.mjs", import.meta.url), "utf8");
+const serverSource = (await readFile(new URL("../server.mjs", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const ciSource = await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
 const apiTestSource = await readFile(new URL("../scripts/api-tests.mjs", import.meta.url), "utf8");
 const readmeSource = await readFile(new URL("../README.md", import.meta.url), "utf8");
@@ -602,7 +602,7 @@ check("prepare claims are retained for uncertain delivery", serverSource.include
 check("static files stay confined and internal paths are denied", serverSource.includes("const publicDeniedPath") && serverSource.includes("decodedPathname = decodeURIComponent(pathname)") && serverSource.includes("const rootPath = resolve(root)"));
 check("session deletion preserves Secure", serverSource.includes("clearSessionCookie(res, req = null)") && serverSource.includes("Max-Age=0\" + secure"));
 check("news requests are normalized and bounded", serverSource.includes("normalizedSymbol = normalizePair") && serverSource.includes("const newsInFlight = new Map()") && serverSource.includes("memoryCache.news.size > 32"));
-const authClientSource = await readFile(new URL("../assets/auth.js", import.meta.url), "utf8");
+const authClientSource = (await readFile(new URL("../assets/auth.js", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 check("authenticated frontend requests have bounded timeouts", authClientSource.includes("function fetchWithTimeout(url, options = {})") && authClientSource.includes("AbortSignal.timeout(CLIENT_REQUEST_TIMEOUT_MS)") && !/await fetch\(/.test(authClientSource));
 check("user UI separates last evaluation from current lease", authClientSource.includes("another_execution_instance_running") && authClientSource.includes("function autoTradeLeaseSummary") && authClientSource.includes("slotStatus.executionLease"));
 check("external alert and email calls have bounded timeouts", serverSource.includes("signal: AbortSignal.timeout(3500)") && serverSource.includes("signal: AbortSignal.timeout(10000)"));
@@ -617,7 +617,7 @@ check("partial user preferences preserve omitted fields", /const providedPrefere
 check("broker-backed reconciliation fails closed when state is unknown", /brokerUnavailable/.test(serverSource) && /brokerResult\?\.stillOpen \|\| brokerResult\?\.brokerUnavailable/.test(serverSource));
 const frontendAuditSources = await Promise.all([
   readFile(new URL("../assets/analyse-page.js", import.meta.url), "utf8"),
-  readFile(new URL("../assets/kronos-live.js", import.meta.url), "utf8"),
+  readFile(new URL("../assets/kronos-live.js", import.meta.url), "utf8").then((source) => source.replace(/\r\n/g, "\n")),
   readFile(new URL("../assets/oracle-tabs.js", import.meta.url), "utf8"),
   readFile(new URL("../assets/oracle-chatbot.js", import.meta.url), "utf8"),
 ]);
@@ -625,7 +625,7 @@ const frontendAnalyseSource = frontendAuditSources[0];
 const frontendHomeSource = frontendAuditSources[1];
 const frontendTabsSource = frontendAuditSources[2];
 const frontendChatSource = frontendAuditSources[3];
-const homeEffectsSource = await readFile(new URL("../assets/home-market-effects.js", import.meta.url), "utf8");
+const homeEffectsSource = (await readFile(new URL("../assets/home-market-effects.js", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const migrationSource = await readFile(new URL("../scripts/migrate-postgres.mjs", import.meta.url), "utf8");
 const serviceWorkerSource = await readFile(new URL("../sw.js", import.meta.url), "utf8");
 const frontendHtmlSources = await Promise.all(
@@ -1048,7 +1048,7 @@ check(
   (() => {
     const start = serverSource.indexOf('url.pathname === "/api/dashboard/status"');
     const responseStart = serverSource.indexOf('sendJson(res, 200, {', start);
-    const responseEnd = serverSource.indexOf('});\n    } catch', responseStart);
+    const responseEnd = serverSource.indexOf('\n      });\n    } catch', responseStart);
     const response = start >= 0 && responseStart > start && responseEnd > responseStart
       ? serverSource.slice(responseStart, responseEnd)
       : "";
