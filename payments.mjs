@@ -56,6 +56,16 @@ export function resolveProducts(env = {}) {
 // Tables créées au démarrage par server.mjs (et par les tests), au même endroit que
 // le reste du schéma : une seule définition, pas de copie à tenir à jour.
 export const PAYMENT_SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS payment_webhook_log (
+    id text PRIMARY KEY,
+    received_at text NOT NULL,
+    provider text,
+    result text NOT NULL,
+    http_status integer,
+    order_id text,
+    body text
+  )`,
+  "CREATE INDEX IF NOT EXISTS idx_payment_webhook_log_received ON payment_webhook_log (received_at)",
   `CREATE TABLE IF NOT EXISTS payment_orders (
     id text PRIMARY KEY,
     user_id text NOT NULL,
@@ -684,17 +694,28 @@ export function createPaymentRoutes(deps) {
     } catch (error) {
       return sendJson(res, error.status || 400, { ok: false, error: error.message || "invalid_body" });
     }
+    // Journal visible dans l'admin : permet de voir ce qu'iKeePay envoie vraiment (corps masqué, 100 derniers appels).
+    const journal = async (result, httpStatus, orderId = null) => {
+      try {
+        await sqlRun(
+          "INSERT INTO payment_webhook_log (id, received_at, provider, result, http_status, order_id, body) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          [`wh_${randomBytes(8).toString("hex")}`, nowIso(), provider.name, result, httpStatus, orderId, redactWebhookPayload(rawBody).slice(0, 2000)],
+        );
+        await sqlRun("DELETE FROM payment_webhook_log WHERE id NOT IN (SELECT id FROM payment_webhook_log ORDER BY received_at DESC LIMIT 100)");
+      } catch { /* le journal ne doit jamais bloquer un paiement */ }
+    };
     if (["ikeepay", "ikeepay_inline"].includes(provider.name)) {
       deps.log?.("payments-ikeepay-webhook", `body=${redactWebhookPayload(rawBody)}`);
     }
     const verified = await provider.verifyWebhook({ headers: req.headers, rawBody, query: url?.searchParams });
     if (!verified.ok) {
       const status = ["invalid_signature", "invalid_token"].includes(verified.error) ? 401 : 400;
+      await journal(verified.error || "invalid_webhook", status);
       return sendJson(res, status, { ok: false, error: verified.error || "invalid_webhook" });
     }
     const order = await sqlGet("SELECT * FROM payment_orders WHERE id = ?", [verified.orderId]);
-    if (!order) return sendJson(res, 404, { ok: false, error: "order_not_found" });
-    if (!verified.paid) return sendJson(res, 200, { ok: true, ignored: true });
+    if (!order) { await journal("order_not_found", 404, verified.orderId); return sendJson(res, 404, { ok: false, error: "order_not_found" }); }
+    if (!verified.paid) { await journal("ignored_not_paid", 200, order.id); return sendJson(res, 200, { ok: true, ignored: true }); }
 
     const inlineUsdOrder = order.provider === "ikeepay_inline";
     const expectedAmount = inlineUsdOrder ? Number(order.payment_amount_usd) : Number(order.amount);
@@ -711,13 +732,16 @@ export function createPaymentRoutes(deps) {
       // Montant différent de la commande : on ne livre rien automatiquement.
       await sqlRun("UPDATE payment_orders SET status = 'review', updated_at = ? WHERE id = ? AND status = 'pending'", [nowIso(), order.id]);
       deps.log?.("payments-webhook", JSON.stringify({ event: "payment_review", ref: order.id, provider: order.provider, expectedAmount: Number.isFinite(expectedAmount) ? expectedAmount : null, expectedCurrency, receivedAmount: verified.amount, receivedCurrency: verified.currency, amountMismatch, currencyMismatch, productMismatch }));
+      await journal(`review_${[amountMismatch && "montant", currencyMismatch && "devise", productMismatch && "produit"].filter(Boolean).join("_")}`, 200, order.id);
       return sendJson(res, 200, { ok: true, review: true });
     }
     try {
       const result = await markPaidAndFulfil(order.id, verified.providerRef || null);
+      await journal(result.ok ? "paid" : `echec_${result.error || "livraison"}`, result.ok ? 200 : result.status || 409, order.id);
       return sendJson(res, result.ok ? 200 : result.status || 409, result.ok ? { ok: true } : { ok: false, error: result.error });
     } catch {
       // 500 : le service de paiement réessaiera, la livraison est idempotente.
+      await journal("fulfilment_failed", 500, order.id);
       return sendJson(res, 500, { ok: false, error: "fulfilment_failed" });
     }
   }
@@ -849,6 +873,18 @@ export function createPaymentRoutes(deps) {
       [v.whatsapp, v.account1, v.account2, nowIso(), licence.id, session.user.id],
     );
     return sendJson(res, 200, { ok: true });
+  }
+
+  async function handleAdminWebhooks(req, res) {
+    if (!(await adminGuard(req, res))) return;
+    const rows = await sqlAll("SELECT id, received_at, provider, result, http_status, order_id, body FROM payment_webhook_log ORDER BY received_at DESC LIMIT 30");
+    return sendJson(res, 200, {
+      ok: true,
+      webhooks: rows.map((row) => ({
+        id: row.id, receivedAt: row.received_at, provider: row.provider, result: row.result,
+        httpStatus: row.http_status, orderId: row.order_id, body: row.body,
+      })),
+    });
   }
 
   async function handleAdminOrders(req, res, url) {
@@ -1339,6 +1375,11 @@ export function createPaymentRoutes(deps) {
     if (path === "/api/payments/my-licence/accounts") {
       if (method !== "POST") return notAllowed(), true;
       await handleMyLicenceAccounts(req, res);
+      return true;
+    }
+    if (path === "/api/admin/orders/webhooks") {
+      if (method !== "GET") return notAllowed(), true;
+      await handleAdminWebhooks(req, res);
       return true;
     }
     if (path === "/api/admin/orders") {

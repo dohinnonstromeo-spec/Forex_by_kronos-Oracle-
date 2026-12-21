@@ -347,6 +347,17 @@ test("iKeePay inline webhook requires token and exact USD snapshot, then deliver
   assert.equal(ctx.db.prepare("SELECT status FROM payment_orders WHERE id=?").get(paidRef).status, "paid");
   assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM mt5_licenses WHERE order_id=?").get(paidRef).n, 1);
   assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM mt5_licenses").get().n, 1);
+
+  // Journal des webhooks : chaque appel est noté (jeton refusé, à vérifier, payé), corps masqué.
+  const journal = await ctx.call("GET", "/api/admin/orders/webhooks");
+  assert.equal(journal.res.status, 200);
+  const results = journal.res.body.webhooks.map((entry) => entry.result);
+  assert.ok(results.includes("invalid_token"), "le jeton refusé doit être noté");
+  assert.ok(results.some((result) => result.startsWith("review_montant")), "le montant différent doit être noté");
+  assert.ok(results.includes("paid"), "le paiement confirmé doit être noté");
+  const noted = journal.res.body.webhooks.find((entry) => entry.result === "paid");
+  assert.equal(noted.orderId, paidRef);
+  assert.ok(!JSON.stringify(journal.res.body).includes("inline-token"), "le jeton ne doit jamais apparaître dans le journal");
 });
 
 test("mode manuel : commande, validation admin, licence créée une seule fois", async () => {

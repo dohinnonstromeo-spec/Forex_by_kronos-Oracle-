@@ -394,12 +394,13 @@ import { getUsdXofRate, formatDualCurrencyText, formatUsdPrice, renderDualCurren
       retry.addEventListener("click", () => retryCheckout(data.product));
       actions.append(retry);
     } else {
-      trackingPanel.append(trackingElement("h2", "En attente de confirmation du paiement…"));
+      trackingPanel.append(trackingElement("h2", data.status === "review" ? "Paiement reçu, validation en cours…" : "En attente de confirmation du paiement…"));
       trackingPanel.append(trackingElement("p", data.status === "review"
         ? (data.claimedAt
-          ? "Ta déclaration a été reçue. La commande attend la confirmation du webhook ou la vérification manuelle dans iKeePay."
-          : "Le paiement est en vérification. Après confirmation dans iKeePay, l'accès sera activé.")
-        : "Dès confirmation, ta commande s'affiche ici."));
+          ? "Nous avons bien reçu ta déclaration de paiement. Cette page se met à jour toute seule dès que le paiement est confirmé. Tu n'as rien à refaire et tu ne seras pas débité une deuxième fois."
+          : "Le paiement est en vérification. Cette page se met à jour toute seule dès la confirmation.")
+        : "Dès confirmation, ta commande s'affiche ici. Cette page se met à jour toute seule."));
+      trackingPanel.append(trackingElement("p", `Dernière vérification à ${new Date().toLocaleTimeString("fr-FR")}`));
       if (data.payment_url) {
         const resume = trackingElement("button", "Reprendre le paiement", "analysis-submit");
         resume.type = "button";
@@ -422,6 +423,11 @@ import { getUsdXofRate, formatDualCurrencyText, formatUsdPrice, renderDualCurren
     trackingPanel.append(actions);
   }
 
+  // Vérification toutes les 5 s pendant 3 minutes, puis toutes les 15 s, jusqu'à confirmation ou échec.
+  const trackingStartedAt = Date.now();
+  let trackingShown = false;
+  const trackingDelay = () => (Date.now() - trackingStartedAt < 180000 ? 5000 : 15000);
+
   async function refreshTracking() {
     if (!trackingRef || trackingLoading) return;
     trackingLoading = true;
@@ -430,7 +436,9 @@ import { getUsdXofRate, formatDualCurrencyText, formatUsdPrice, renderDualCurren
     trackingLoading = false;
     if (status === 401) return say("", true, loginLinks());
     if (status !== 200 || !data.ok) {
-      if (trackingPanel) trackingPanel.replaceChildren(trackingElement("p", data.message || "Impossible de charger le suivi de cette commande. Réessaie."));
+      // Erreur passagère (réseau, serveur qui redémarre) : on garde l'affichage actuel et on réessaie.
+      if (trackingPanel && !trackingPanel.childElementCount) trackingPanel.replaceChildren(trackingElement("p", data.message || "Impossible de charger le suivi de cette commande. Nouvelle tentative…"));
+      if (status !== 404 && status !== 400) trackingTimer = setTimeout(refreshTracking, trackingDelay());
       return;
     }
     const expectedPage = data.page === "/indicateur-smc" ? "/indicateur-smc" : "/paiement";
@@ -439,8 +447,11 @@ import { getUsdXofRate, formatDualCurrencyText, formatUsdPrice, renderDualCurren
       return;
     }
     renderTracking(data);
-    trackingPanel?.scrollIntoView?.({ behavior: "smooth", block: "start" });
-    if (["pending", "review"].includes(data.status)) trackingTimer = setTimeout(refreshTracking, 6000);
+    if (!trackingShown) {
+      trackingShown = true;
+      trackingPanel?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    }
+    if (["pending", "review"].includes(data.status)) trackingTimer = setTimeout(refreshTracking, trackingDelay());
   }
 
   function field(labelText, name, value, placeholder) {

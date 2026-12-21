@@ -218,7 +218,8 @@ test("paiement iKeePay inline : iframe restreinte, messages d'origine vérifiée
   assert.match(js, /elapsedMs/);
   assert.doesNotMatch(js, /frame\.contentWindow\.document/);
   assert.match(js, /\/api\/payments\/claim/);
-  assert.match(js, /setTimeout\(refreshTracking, 6000\)/);
+  assert.match(js, /setTimeout\(refreshTracking, trackingDelay\(\)\)/);
+  assert.match(js, /Date\.now\(\) - trackingStartedAt < 180000 \? 5000 : 15000/);
   assert.match(js, /textContent/);
   assert.match(css, /\.ikeepay-modal[^\n]*width:min\(450px,100%\)/);
   assert.match(css, /\.ikeepay-modal[^\n]*height:min\(85vh/);

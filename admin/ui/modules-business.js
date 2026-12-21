@@ -23,6 +23,7 @@ const D = {
 };
 const okd = { ok: true, demo: true };
 const demoCall = async (p, b) => {
+  if (p === "/api/admin/orders/webhooks") return { webhooks: [] };
   if (p.startsWith("/api/admin/orders") && b === undefined) return { orders: D.orders };
   if (p.endsWith("/orders/mark-paid")) { const o = D.orders.find((x) => x.id === b.orderId); if (o) { o.status = "paid"; o.paidAt = o.fulfilledAt = new Date().toISOString(); } return okd; }
   if (p.endsWith("/orders/cancel")) { const o = D.orders.find((x) => x.id === b.orderId); if (o) o.status = "cancelled"; return okd; }
@@ -110,6 +111,19 @@ async function finance(m) {
         h("td", {}, h("span", { class: "badge " + (ST[o.status] || ["", ""])[1] }, (ST[o.status] || [o.status])[0])), td(o.provider))))));
   };
   q.addEventListener("input", draw); draw(); m.append(q, chips, box);
+
+  // Journal des appels reçus d'iKeePay : sert à comprendre pourquoi une commande reste « à vérifier ».
+  const hooks = h("div", { style: "margin-top:26px" });
+  m.append(h("h3", { style: "margin:26px 0 6px" }, "Derniers appels webhook"),
+    h("p", { class: "sub" }, "Chaque appel d'iKeePay est noté ici (corps masqué). Si la liste reste vide après un paiement, iKeePay n'appelle pas ton adresse de webhook."), hooks);
+  const WH = { paid: ["Payée", "gold"], ignored_not_paid: ["Ignoré (pas un paiement réussi)", ""], invalid_token: ["Jeton refusé", "bad"], missing_reference: ["Référence introuvable dans le message", "bad"], invalid_json: ["Format non reconnu", "bad"], order_not_found: ["Commande inconnue", "bad"] };
+  const whLabel = (r) => (WH[r] ? WH[r] : r.startsWith("review_") ? ["À vérifier : " + r.slice(7).replaceAll("_", " ") + " différent", "soon"] : [r, "bad"]);
+  try {
+    const { webhooks } = await call("/api/admin/orders/webhooks");
+    hooks.replaceChildren(webhooks && webhooks.length
+      ? table(["Reçu", "Résultat", "Commande", "Message reçu"], webhooks.map((w) => { const [label, tone] = whLabel(w.result); return h("tr", {}, td(fmt(w.receivedAt)), h("td", {}, h("span", { class: "badge " + tone }, label)), td(w.orderId || "—"), h("td", {}, h("code", { style: "font-size:.72rem;word-break:break-all" }, (w.body || "").slice(0, 160)))); }))
+      : h("p", { class: "sub" }, "Aucun appel reçu pour l'instant."));
+  } catch { hooks.replaceChildren(h("p", { class: "sub" }, "Journal indisponible.")); }
 }
 
 /* ---------- LICENCES MT5 ---------- */

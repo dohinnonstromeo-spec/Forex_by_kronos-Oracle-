@@ -66,6 +66,7 @@
   <link rel="stylesheet" href="/assets/nexus-features-oracle-patch-02.css">
   <link rel="stylesheet" href="/assets/nexus-market-intelligence-patch-03.css">
   <link rel="stylesheet" href="/assets/nexus-polish-patch-07.css">
+  <link rel="stylesheet" href="/assets/nexus-hero-patch-08.css?v=20261221-1">
 </head>
 <body>
   <div class="home-shell">
@@ -122,15 +123,48 @@
   <p class="vx-hero-note">Tu cherches l'indicateur MT5 ? <a href="/indicateur-smc">Voir l'indicateur SMC</a></p>
 </div>
 
-            <figure class="vx-hero-chart" data-vx-chart>
-              <div class="vx-chart-frame">
-                <svg class="vx-chart-svg" viewBox="0 0 640 430" role="img" aria-label="Illustration pédagogique : un order block, un fair value gap et une cassure de structure sur un graphique en bougies"></svg>
+            <figure class="vx-hero-chart nx-terminal" data-vx-chart>
+              <div class="nx-term-bar">
+                <span class="nx-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <b>EUR/USD · H1</b>
+                <span class="nx-illus">Illustration pédagogique</span>
+              </div>
+              <div class="nx-term-body">
+                <div class="vx-chart-frame">
+                  <svg class="vx-chart-svg" viewBox="0 0 640 430" role="img" aria-label="Illustration pédagogique : un order block, un fair value gap et une cassure de structure sur un graphique en bougies"></svg>
+                </div>
+                <aside class="nx-oracle" data-nx-oracle aria-label="Exemple des contrôles effectués par l'analyse">
+                  <p class="nx-oracle-title"><span class="nx-pulse" aria-hidden="true"></span>Analyse Viceinté</p>
+                  <ol class="nx-checks">
+                    <li data-nx-step="read"><span>Graphique lu</span><em>Structure du marché</em></li>
+                    <li data-nx-step="bos"><span>Cassure de structure</span><em>Détectée</em></li>
+                    <li data-nx-step="zone"><span>Zones repérées</span><em>Order block · FVG</em></li>
+                    <li data-nx-step="price"><span>Prix contrôlé</span><em>Source et fraîcheur</em></li>
+                    <li data-nx-step="plan"><span>Plan vérifié</span><em>Stop et objectifs</em></li>
+                  </ol>
+                  <dl class="nx-plan" data-nx-plan>
+                    <div><dt>Entrée</dt><dd>1,0842</dd></div>
+                    <div class="stop"><dt>Stop</dt><dd>1,0821</dd></div>
+                    <div class="tp"><dt>Objectif</dt><dd>1,0890</dd></div>
+                  </dl>
+                </aside>
               </div>
               <figcaption>Illustration pédagogique : un setup SMC de A à Z. Ce n'est pas un signal.</figcaption>
             </figure>
           </div>
         </div>
       </section>
+
+<section class="nx-strip" aria-label="Ce que Viceinté combine">
+  <ul>
+    <li><b>Analyse IA</b><span>de tes graphiques</span></li>
+    <li><b>Prix en direct</b><span>contrôlé avant chaque plan</span></li>
+    <li><b>Smart Money Concepts</b><span>structure, zones, liquidité</span></li>
+    <li><b>Gestion du risque</b><span>stop, objectifs, ratio</span></li>
+    <li><b>MetaTrader 5</b><span>indicateur SMC dédié</span></li>
+    <li><b>Tu valides</b><span>chaque ordre reste le tien</span></li>
+  </ul>
+</section>
 
 <!-- ===== BLOC B : « Comment ça marche » (juste après la section hero) ===== -->
 <section id="methode" class="home-section hp-how hp-reveal">
@@ -255,6 +289,34 @@
           </article>
         </div>
       </section>
+
+<section id="smc-demo" class="home-section nx-smc hp-reveal">
+  <div class="nx-smc-head">
+    <p class="hp-kicker">Advanced SMC Suite · MetaTrader 5</p>
+    <h2>Comprends la structure. Identifie les zones. Construis ton plan.</h2>
+    <p>L'indicateur dessine sur ton graphique ce que les traders institutionnels surveillent. Voici ce qu'il trace, captures réelles à l'appui.</p>
+  </div>
+  <div class="nx-smc-stage">
+    <div class="nx-tabs" role="tablist" aria-label="Fonctions de l'indicateur">
+      <button type="button" role="tab" id="nx-tab-0" aria-controls="nx-panel" aria-selected="true" data-nx-tab="0">Structure BOS / CHoCH</button>
+      <button type="button" role="tab" id="nx-tab-1" aria-controls="nx-panel" aria-selected="false" tabindex="-1" data-nx-tab="1">Order blocks et FVG</button>
+      <button type="button" role="tab" id="nx-tab-2" aria-controls="nx-panel" aria-selected="false" tabindex="-1" data-nx-tab="2">Fibonacci et OTE</button>
+      <button type="button" role="tab" id="nx-tab-3" aria-controls="nx-panel" aria-selected="false" tabindex="-1" data-nx-tab="3">Multi-unités de temps</button>
+      <button type="button" role="tab" id="nx-tab-4" aria-controls="nx-panel" aria-selected="false" tabindex="-1" data-nx-tab="4">Plan et risque</button>
+    </div>
+    <figure class="nx-shot" id="nx-panel" role="tabpanel" aria-labelledby="nx-tab-0" aria-live="polite">
+      <img data-nx-shot src="/assets/smc/feature-structure.jpg" alt="Structure BOS et CHoCH détectée" width="1400" height="684" loading="lazy">
+      <figcaption data-nx-caption>Les cassures et changements de caractère sont repérés et étiquetés pour toi.</figcaption>
+    </figure>
+  </div>
+  <div class="nx-smc-buy">
+    <p><strong><span data-catalog-price="smc_license">Tarif en chargement</span></strong> · licence pour 2 comptes MT5 · livrée après paiement confirmé</p>
+    <div class="home-actions">
+      <a class="home-button primary" href="/indicateur-smc">Découvrir l'indicateur</a>
+      <a class="home-button secondary" href="/indicateur-smc#licence">Acheter la licence</a>
+    </div>
+  </div>
+</section>
 
 <!-- ===== BLOC D : offres (remplace le contenu de #pricing ; remonter la section avant les actualités) ===== -->
 <section id="pricing" class="home-section pricing hp-offers hp-reveal">
@@ -400,6 +462,20 @@
   </div>
 </section>
 
+<section class="home-section nx-pipeline hp-reveal" aria-labelledby="nx-pipe-title">
+  <div class="home-section-head">
+    <p>Moteur d'analyse</p>
+    <h2 id="nx-pipe-title">Plus qu'une analyse. Une lecture structurée.</h2>
+  </div>
+  <ol class="nx-flow">
+    <li><span class="nx-node">1</span><h3>Lecture du graphique</h3><p>Tes captures sont lues : paire, unité de temps, bougies, niveaux visibles.</p></li>
+    <li><span class="nx-node">2</span><h3>Structure du marché</h3><p>Tendance, cassures et changements de caractère sont repérés.</p></li>
+    <li><span class="nx-node">3</span><h3>Zones institutionnelles</h3><p>Order blocks, fair value gaps et liquidité sont placés sur la structure.</p></li>
+    <li><span class="nx-node">4</span><h3>Contrôle du prix</h3><p>Le prix disponible est comparé au marché : source, fraîcheur, cohérence.</p></li>
+    <li class="nx-last"><span class="nx-node">5</span><h3>Plan ou pas de trade</h3><p>Entrée, stop et objectifs sont vérifiés. Si le setup est faible, tu reçois l'explication.</p></li>
+  </ol>
+</section>
+
 <section id="intelligence" class="home-section split hp-reveal"><div class="home-process"><h2 data-cms="home.intel.title">Une lecture IA, contrôlée par des données en direct</h2>
 <p data-cms="home.intel.text">Viceinté lit ton graphique, contrôle le prix disponible et vérifie les niveaux. Si les données sont trop anciennes ou incohérentes, il explique pourquoi aucun plan n'est proposé.</p>
 <article><h3 data-cms="home.intel.c1.title">Lecture du graphique</h3><p data-cms="home.intel.c1.text">L'IA repère la structure du marché, les zones clés et les niveaux importants.</p></article>
@@ -435,6 +511,17 @@
           </details>
         </div>
       </section>
+
+<section class="nx-final hp-reveal" aria-labelledby="nx-final-title">
+  <div class="nx-final-card">
+    <h2 id="nx-final-title">Lis le marché avec intelligence. Décide avec méthode.</h2>
+    <p>Teste l'analyse gratuitement, puis choisis l'abonnement ou la licence SMC quand tu es prêt. Le trading comporte un risque de perte : rien n'est garanti.</p>
+    <div class="home-actions">
+      <a class="home-button primary" href="/tester-gratuitement" data-cta-trial>Tester gratuitement</a>
+      <a class="home-button secondary" href="#pricing">Voir les offres</a>
+    </div>
+  </div>
+</section>
 
 <!-- ===== BLOC G : contact (avant le pied de page ; visible seulement si WhatsApp ou email renseignés) ===== -->
 <section class="home-section hp-contact hp-reveal" data-contact hidden>
@@ -491,6 +578,7 @@
   <script src="/assets/nav-active.js" defer></script>
   <script src="/assets/viceinte-ui.js" defer></script>
   <script src="/assets/viceinte-home.js" defer></script>
+  <script src="/assets/nexus-home.js?v=20261221-1" defer></script>
   <script type="module" src="/assets/seasonal-hero.js?v=20261220-1" data-theme="noel" data-ends="2027-01-03T00:00:00Z" data-pill="Fêtes de fin d’année" data-title="Noël chez Viceinté" data-highlight="Deux produits, un seul objectif :" data-text="trader avec méthode." data-cta="Voir les offres" data-href="/#pricing"></script>
 </body>
 </html>
